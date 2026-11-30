@@ -1,0 +1,144 @@
+name: event-driven-backend
+
+x-order-service: &order-service
+  build: ./services/order-service
+  image: edb/order-service:local
+  environment: &order-env
+    APP_NAME: order-service
+    APP_ENV: local
+    APP_DEBUG: "false"
+    APP_KEY: base64:v9s/LCyJDTCC37nFRVPaYZUqoi6oCb5AHyw6l2/wK0o=
+    APP_URL: http://localhost:8181
+    LOG_LEVEL: info
+    CACHE_STORE: array
+    DB_CONNECTION: pgsql
+    DB_HOST: postgres
+    DB_PORT: 5432
+    DB_DATABASE: orders
+    DB_USERNAME: orders
+    DB_PASSWORD: orders
+    KAFKA_BROKERS: kafka:9092
+    KAFKA_CLIENT_ID: order-service
+    KAFKA_CONSUMER_GROUP: order-service
+    SAGA_STEP_TIMEOUT_SECONDS: ${SAGA_STEP_TIMEOUT_SECONDS:-15}
+  restart: unless-stopped
+  depends_on: &order-deps
+    order-migrate: { condition: service_completed_successfully }
+    kafka-init: { condition: service_completed_successfully }
+
+x-node-service: &node-service
+  restart: unless-stopped
+  depends_on:
+    postgres: { condition: service_healthy }
+    kafka-init: { condition: service_completed_successfully }
+
+services:
+  # ---------------------------------------------------------------- infrastructure
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports: ["127.0.0.1:55432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres && psql -U postgres -lqt | grep -q inventory"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+    ports: ["127.0.0.1:29092:29092"]
+    volumes: [kafkadata:/var/lib/kafka/data]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    entrypoint: ["/bin/bash", "/scripts/create-topics.sh"]
+    volumes: [./infra/kafka:/scripts:ro]
+    depends_on:
+      kafka: { condition: service_healthy }
+    restart: "no"
+
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.3.0
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    ports: ["127.0.0.1:8190:8080"]
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  # ---------------------------------------------------------------- order-service (Laravel)
+  order-migrate:
+    <<: *order-service
+    command: ["php", "artisan", "migrate", "--force"]
+    restart: "no"
+    healthcheck: { disable: true }
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  order-api:
+    <<: *order-service
+    ports: ["127.0.0.1:8181:8080"]
+
+  order-relay:
+    <<: *order-service
+    command: ["php", "artisan", "outbox:relay"]
+    healthcheck: { disable: true }
+
+  order-consumer:
+    <<: *order-service
+    command: ["php", "artisan", "messaging:consume"]
+    healthcheck: { disable: true }
+
+  order-scheduler:
+    <<: *order-service
+    command: ["php", "artisan", "schedule:work"]
+    healthcheck: { disable: true }
+
+  # ---------------------------------------------------------------- Node services
+  payment-service:
+    <<: *node-service
+    build: { context: ./services/node, args: { SERVICE: payment-service } }
+    image: edb/payment-service:local
+    environment:
+      DATABASE_URL: postgres://payments:payments@postgres:5432/payments
+      KAFKA_BROKERS: kafka:9092
+      PAYMENT_APPROVAL_LIMIT_CENTS: 1000000
+      PAYMENT_FLAKY_FAILURES: 2
+    ports: ["127.0.0.1:8182:8080"]
+
+  inventory-service:
+    <<: *node-service
+    build: { context: ./services/node, args: { SERVICE: inventory-service } }
+    image: edb/inventory-service:local
+    environment:
+      DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
+      KAFKA_BROKERS: kafka:9092
+    ports: ["127.0.0.1:8183:8080"]
+
+volumes:
+  pgdata:
+  kafkadata:

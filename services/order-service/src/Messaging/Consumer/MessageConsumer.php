@@ -1,0 +1,101 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Messaging\Consumer;
+
+use Messaging\Exception\MalformedMessage;
+use Messaging\Exception\NonRetryable;
+use Messaging\Inbox\Inbox;
+use Messaging\Message;
+use Messaging\RetryPolicy;
+use Messaging\Support\Sleeper;
+use Messaging\Support\TransactionManager;
+use Psr\Log\LoggerInterface;
+use Throwable;
+
+/**
+ * Transport-agnostic consumption pipeline:
+ *
+ *   decode → route → [transaction: inbox dedupe + handler] → retry with backoff → DLQ
+ *
+ * Retries are blocking (in-place) on purpose: the partition is not advanced until the message is
+ * either processed or parked, which preserves per-aggregate ordering. They are bounded by the
+ * retry policy so a poison message cannot stall the partition forever.
+ */
+final readonly class MessageConsumer
+{
+    public function __construct(
+        private string $consumerName,
+        private HandlerMap $handlers,
+        private Inbox $inbox,
+        private TransactionManager $transactions,
+        private RetryPolicy $retryPolicy,
+        private DeadLetterQueue $deadLetters,
+        private Sleeper $sleeper,
+        private LoggerInterface $logger,
+    ) {}
+
+    public function process(ConsumedMessage $raw): ProcessingOutcome
+    {
+        try {
+            $message = Message::fromJson($raw->body);
+        } catch (MalformedMessage $e) {
+            return $this->deadLetter($raw, $e, 1, $raw->logContext());
+        }
+
+        $context = $message->logContext() + $raw->logContext();
+        $handler = $this->handlers->find($message->type);
+        if ($handler === null) {
+            $this->logger->debug('No handler for message type; skipping', $context);
+
+            return ProcessingOutcome::Ignored;
+        }
+
+        for ($attempt = 1; ; $attempt++) {
+            try {
+                $outcome = $this->transactions->run(function () use ($message, $handler): ProcessingOutcome {
+                    if (! $this->inbox->markAsProcessed($message->id, $this->consumerName)) {
+                        return ProcessingOutcome::Duplicate;
+                    }
+                    $handler->handle($message);
+
+                    return ProcessingOutcome::Processed;
+                });
+
+                $this->logger->info($outcome === ProcessingOutcome::Duplicate
+                    ? 'Duplicate message skipped (already processed)'
+                    : 'Message processed', $context + ['attempt' => $attempt]);
+
+                return $outcome;
+            } catch (Throwable $e) {
+                if ($e instanceof NonRetryable || ! $this->retryPolicy->canRetry($attempt)) {
+                    return $this->deadLetter($raw, $e, $attempt, $context);
+                }
+
+                $delayMs = $this->retryPolicy->delayMs($attempt);
+                $this->logger->warning('Message handling failed; retrying', $context + [
+                    'attempt' => $attempt,
+                    'retryInMs' => $delayMs,
+                    'error' => $e->getMessage(),
+                ]);
+                $this->sleeper->sleepMs($delayMs);
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function deadLetter(ConsumedMessage $raw, Throwable $reason, int $attempts, array $context): ProcessingOutcome
+    {
+        $this->deadLetters->park($raw, $reason, $attempts);
+        $this->logger->error('Message sent to dead-letter topic', $context + [
+            'attempts' => $attempts,
+            'errorClass' => $reason::class,
+            'error' => $reason->getMessage(),
+        ]);
+
+        return ProcessingOutcome::DeadLettered;
+    }
+}

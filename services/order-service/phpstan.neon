@@ -1,0 +1,11 @@
+includes:
+    - vendor/larastan/larastan/extension.neon
+
+parameters:
+    level: 8
+    paths:
+        - app
+        - src
+    scanDirectories:
+        - vendor/kwn/php-rdkafka-stubs/stubs
+    treatPhpDocTypesAsCertain: false

@@ -1,0 +1,76 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Messaging\Infrastructure\Kafka;
+
+use Closure;
+use Messaging\Consumer\ConsumedMessage;
+use Messaging\Consumer\MessageConsumer;
+use Psr\Log\LoggerInterface;
+use RdKafka\KafkaConsumer;
+use RdKafka\Message as RdKafkaMessage;
+
+/**
+ * Drives a MessageConsumer from a Kafka consumer group with manual commits (at-least-once):
+ * the offset is committed only after the message was processed, deduplicated or parked.
+ *
+ * If processing throws (e.g. DLQ unreachable) the loop crashes on purpose; the supervisor restarts
+ * the process and consumption resumes from the last committed offset.
+ */
+final readonly class KafkaConsumerLoop
+{
+    public function __construct(
+        private KafkaConfig $config,
+        private string $groupId,
+        private MessageConsumer $consumer,
+        private LoggerInterface $logger,
+        private int $pollTimeoutMs = 1000,
+    ) {}
+
+    /**
+     * @param  list<string>  $topics
+     * @param  Closure(): bool  $shouldStop
+     */
+    public function run(array $topics, Closure $shouldStop): void
+    {
+        $conf = $this->config->toConf();
+        $conf->set('group.id', $this->groupId);
+        $conf->set('enable.auto.commit', 'false');
+        $conf->set('auto.offset.reset', 'earliest');
+        $conf->set('enable.partition.eof', 'false');
+
+        $kafka = new KafkaConsumer($conf);
+        $kafka->subscribe($topics);
+        $this->logger->info('Kafka consumer started', ['group' => $this->groupId, 'topics' => $topics]);
+
+        try {
+            while (! $shouldStop()) {
+                $record = $kafka->consume($this->pollTimeoutMs);
+
+                match ($record->err) {
+                    RD_KAFKA_RESP_ERR_NO_ERROR => $this->handle($kafka, $record),
+                    RD_KAFKA_RESP_ERR__TIMED_OUT, RD_KAFKA_RESP_ERR__PARTITION_EOF => null,
+                    default => $this->logger->error('Kafka consume error', ['error' => $record->errstr(), 'code' => $record->err]),
+                };
+            }
+        } finally {
+            $kafka->close();
+            $this->logger->info('Kafka consumer stopped', ['group' => $this->groupId]);
+        }
+    }
+
+    private function handle(KafkaConsumer $kafka, RdKafkaMessage $record): void
+    {
+        $this->consumer->process(new ConsumedMessage(
+            topic: (string) $record->topic_name,
+            partition: (int) $record->partition,
+            offset: (int) $record->offset,
+            key: $record->key,
+            body: (string) $record->payload,
+            headers: array_map('strval', $record->headers ?? []),
+        ));
+
+        $kafka->commit($record);
+    }
+}

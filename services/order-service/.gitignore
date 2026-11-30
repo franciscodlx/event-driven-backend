@@ -1,0 +1,12 @@
+/vendor
+/.phpunit.cache
+.phpunit.result.cache
+.env
+.env.backup
+.env.production
+/storage/*.key
+/storage/pail
+database/*.sqlite
+.DS_Store
+/.idea
+/.vscode

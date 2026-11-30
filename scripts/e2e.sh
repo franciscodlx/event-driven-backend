@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# End-to-end scenarios against the running stack (make up). Each one exercises a pattern:
+#   saga happy path · rejection · compensation · retries · DLQ + timeout · HTTP idempotency ·
+#   duplicate delivery (outbox re-publish → inbox dedupe)
+set -euo pipefail
+
+ORDERS=${ORDERS_URL:-http://localhost:8181/api}
+INVENTORY=${INVENTORY_URL:-http://localhost:8183}
+PAYMENTS=${PAYMENTS_URL:-http://localhost:8182}
+TIMEOUT=${E2E_TIMEOUT:-60}
+
+green() { printf '\033[32m%s\033[0m\n' "$*"; }
+red() { printf '\033[31m%s\033[0m\n' "$*"; }
+step() { printf '\n\033[1m▶ %s\033[0m\n' "$*"; }
+fail() { red "✗ $*"; exit 1; }
+psql_orders() { docker compose exec -T postgres psql -U orders -d orders -tAc "$1"; }
+
+new_key() { echo "e2e-$(date +%s%N)-$RANDOM"; }
+
+# place_order <idempotency-key> <customer> <sku> <qty> <unitPriceCents>  → prints order id
+place_order() {
+  curl -fsS -X POST "$ORDERS/orders" \
+    -H 'Content-Type: application/json' -H "Idempotency-Key: $1" \
+    -d "{\"customerId\":\"$2\",\"currency\":\"MXN\",\"items\":[{\"sku\":\"$3\",\"quantity\":$4,\"unitPriceCents\":$5}]}" |
+    jq -r '.data.id'
+}
+
+# wait_for <order-id> <expected-status>
+wait_for() {
+  local deadline=$((SECONDS + TIMEOUT)) status
+  while ((SECONDS < deadline)); do
+    status=$(curl -fsS "$ORDERS/orders/$1" | jq -r '.data.status')
+    [[ $status == "$2" ]] && { green "✓ order $1 → $status"; return 0; }
+    sleep 1
+  done
+  curl -fsS "$ORDERS/orders/$1" | jq '.data | {status, statusReason, saga}'
+  fail "order $1 expected $2 but is $status"
+}
+
+available() { curl -fsS "$INVENTORY/products" | jq -r ".data[] | select(.sku == \"$1\") | .available"; }
+
+step "1. Happy path: stock reserved → payment completed → CONFIRMED"
+happy=$(place_order "$(new_key)" cust-1 SKU-001 2 15000)
+wait_for "$happy" CONFIRMED
+curl -fsS "$PAYMENTS/payments/$happy" | jq -c '.data | {status, amountCents, transactionId}'
+
+step "2. Stock-out: reservation fails → REJECTED (no payment attempted)"
+limited=$(place_order "$(new_key)" cust-1 SKU-LIMITED 5 1000)
+wait_for "$limited" REJECTED
+curl -fsS "$ORDERS/orders/$limited" | jq -r '.data.statusReason'
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$PAYMENTS/payments/$limited") == 404 ]] && green "✓ payment-service never charged"
+
+step "3. Payment declined: compensation releases stock → CANCELLED"
+before=$(available SKU-002)
+declined=$(place_order "$(new_key)" cust-1 SKU-002 1 2000000)
+wait_for "$declined" CANCELLED
+curl -fsS "$INVENTORY/reservations/$declined" | jq -c '.data | {status, reason}'
+[[ $(available SKU-002) == "$before" ]] && green "✓ SKU-002 stock restored ($before)" || fail "stock not restored"
+
+step "4. Transient gateway failures: consumer retries with backoff → CONFIRMED"
+flaky=$(place_order "$(new_key)" cust-flaky SKU-003 1 5000)
+wait_for "$flaky" CONFIRMED
+docker compose logs payment-service 2>/dev/null | grep "$flaky" | grep -c 'retrying' | xargs -I{} echo "  retries logged: {}"
+
+step "5. Gateway down: retries exhausted → DLQ → saga timeout → compensation → CANCELLED"
+down=$(place_order "$(new_key)" cust-gateway-down SKU-004 1 5000)
+wait_for "$down" CANCELLED
+curl -fsS "$ORDERS/orders/$down" | jq -c '.data | {statusReason, history: [.saga.history[] | .event]}'
+dlq=$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic payment.commands.dlq | awk -F: '{s+=$3} END {print s}')
+((dlq > 0)) && green "✓ payment.commands.dlq holds $dlq message(s)" || fail "DLQ is empty"
+
+step "6. HTTP idempotency: same key → same order; same key + other body → 422"
+key=$(new_key)
+first=$(place_order "$key" cust-1 SKU-001 1 100)
+again=$(place_order "$key" cust-1 SKU-001 1 100)
+[[ $first == "$again" ]] && green "✓ replay returned the same order ($first)" || fail "replay created a new order"
+code=$(curl -s -o /dev/null -w '%{http_code}' -X POST "$ORDERS/orders" -H 'Content-Type: application/json' \
+  -H "Idempotency-Key: $key" -d '{"customerId":"other","currency":"MXN","items":[{"sku":"SKU-001","quantity":1,"unitPriceCents":100}]}')
+[[ $code == 422 ]] && green "✓ conflicting reuse rejected (422)" || fail "expected 422, got $code"
+wait_for "$first" CONFIRMED
+
+step "7. Duplicate delivery: re-publish an already-sent ReserveStock → inventory dedupes it"
+before=$(available SKU-001)
+psql_orders "UPDATE outbox_messages SET status='pending' WHERE message_key='$happy' AND type='ReserveStock'" >/dev/null
+sleep 3
+[[ $(psql_orders "SELECT status FROM outbox_messages WHERE message_key='$happy' AND type='ReserveStock'") == published ]] ||
+  fail "relay did not re-publish"
+[[ $(available SKU-001) == "$before" ]] && green "✓ stock unchanged ($before): duplicate ignored" || fail "stock was reserved twice"
+docker compose logs inventory-service 2>/dev/null | grep "$happy" | grep -q 'Duplicate message skipped' &&
+  green "✓ inventory-service logged the duplicate"
+
+printf '\n'
+green "All scenarios passed."

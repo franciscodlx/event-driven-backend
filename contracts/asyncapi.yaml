@@ -1,0 +1,133 @@
+asyncapi: 3.0.0
+info:
+  title: Event-driven backend — order saga
+  version: 1.0.0
+  description: |
+    Contrato de mensajería entre order-service (Laravel), inventory-service y payment-service (Node.js).
+    Todos los mensajes viajan dentro del mismo envelope JSON; la key del registro Kafka es `aggregateId`
+    (el orderId), lo que garantiza orden por pedido dentro de una partición.
+defaultContentType: application/json
+
+servers:
+  local:
+    host: localhost:29092
+    protocol: kafka
+
+channels:
+  inventoryCommands:
+    address: inventory.commands
+    messages: { ReserveStock: { $ref: '#/components/messages/ReserveStock' }, ReleaseStock: { $ref: '#/components/messages/ReleaseStock' } }
+  inventoryEvents:
+    address: inventory.events
+    messages:
+      StockReserved: { $ref: '#/components/messages/StockReserved' }
+      StockReservationFailed: { $ref: '#/components/messages/StockReservationFailed' }
+      StockReleased: { $ref: '#/components/messages/StockReleased' }
+  paymentCommands:
+    address: payment.commands
+    messages: { ProcessPayment: { $ref: '#/components/messages/ProcessPayment' }, RefundPayment: { $ref: '#/components/messages/RefundPayment' } }
+  paymentEvents:
+    address: payment.events
+    messages:
+      PaymentCompleted: { $ref: '#/components/messages/PaymentCompleted' }
+      PaymentFailed: { $ref: '#/components/messages/PaymentFailed' }
+      PaymentRefunded: { $ref: '#/components/messages/PaymentRefunded' }
+  orderEvents:
+    address: order.events
+    messages:
+      OrderPlaced: { $ref: '#/components/messages/OrderPlaced' }
+      OrderConfirmed: { $ref: '#/components/messages/OrderConfirmed' }
+      OrderRejected: { $ref: '#/components/messages/OrderRejected' }
+      OrderCancelled: { $ref: '#/components/messages/OrderCancelled' }
+
+operations:
+  sendInventoryCommands: { action: send, channel: { $ref: '#/channels/inventoryCommands' }, summary: order-service → inventory-service }
+  sendPaymentCommands: { action: send, channel: { $ref: '#/channels/paymentCommands' }, summary: order-service → payment-service }
+  sendInventoryEvents: { action: send, channel: { $ref: '#/channels/inventoryEvents' }, summary: inventory-service → order-service }
+  sendPaymentEvents: { action: send, channel: { $ref: '#/channels/paymentEvents' }, summary: payment-service → order-service }
+  sendOrderEvents: { action: send, channel: { $ref: '#/channels/orderEvents' }, summary: eventos públicos de dominio de order-service }
+
+components:
+  schemas:
+    Envelope:
+      type: object
+      required: [id, type, version, source, occurredAt, aggregateId, correlationId, payload]
+      properties:
+        id: { type: string, format: uuid, description: 'UUIDv7. Clave de deduplicación del inbox.' }
+        type: { type: string, examples: [ReserveStock] }
+        version: { type: integer, minimum: 1, description: Versión del esquema del payload }
+        source: { type: string, examples: [order-service] }
+        occurredAt: { type: string, format: date-time }
+        aggregateId: { type: string, description: 'Key del registro Kafka (orderId)' }
+        correlationId: { type: string, description: 'Id de la saga (= orderId); se hereda en toda la cadena' }
+        causationId: { type: [string, 'null'], description: 'Id del mensaje que provocó este' }
+        payload: { type: object }
+    OrderId: { type: string, format: uuid }
+    Reason: { type: string }
+  messageTraits:
+    enveloped:
+      headers:
+        type: object
+        properties:
+          message-id: { type: string }
+          message-type: { type: string }
+  messages:
+    ReserveStock:
+      traits: [{ $ref: '#/components/messageTraits/enveloped' }]
+      payload:
+        type: object
+        required: [orderId, items]
+        properties:
+          orderId: { $ref: '#/components/schemas/OrderId' }
+          items:
+            type: array
+            minItems: 1
+            items: { type: object, required: [sku, quantity], properties: { sku: { type: string }, quantity: { type: integer, minimum: 1 } } }
+    ReleaseStock:
+      payload: { type: object, required: [orderId, reason], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reason: { $ref: '#/components/schemas/Reason' } } }
+    StockReserved:
+      payload: { type: object, required: [orderId, reservationId], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reservationId: { type: string, format: uuid } } }
+    StockReservationFailed:
+      payload: { type: object, required: [orderId, reason], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reason: { $ref: '#/components/schemas/Reason' } } }
+    StockReleased:
+      payload: { type: object, required: [orderId], properties: { orderId: { $ref: '#/components/schemas/OrderId' } } }
+    ProcessPayment:
+      payload:
+        type: object
+        required: [orderId, customerId, amountCents, currency]
+        properties:
+          orderId: { $ref: '#/components/schemas/OrderId' }
+          customerId: { type: string }
+          amountCents: { type: integer, minimum: 0 }
+          currency: { type: string, pattern: '^[A-Z]{3}$' }
+    RefundPayment:
+      payload: { type: object, required: [orderId, reason], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reason: { $ref: '#/components/schemas/Reason' } } }
+    PaymentCompleted:
+      payload:
+        type: object
+        required: [orderId, paymentId, amountCents, currency]
+        properties:
+          orderId: { $ref: '#/components/schemas/OrderId' }
+          paymentId: { type: string, format: uuid }
+          amountCents: { type: integer }
+          currency: { type: string }
+    PaymentFailed:
+      payload: { type: object, required: [orderId, reason], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reason: { $ref: '#/components/schemas/Reason' } } }
+    PaymentRefunded:
+      payload: { type: object, required: [orderId, paymentId], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, paymentId: { type: string } } }
+    OrderPlaced:
+      payload:
+        type: object
+        required: [orderId, customerId, totalCents, currency, items]
+        properties:
+          orderId: { $ref: '#/components/schemas/OrderId' }
+          customerId: { type: string }
+          totalCents: { type: integer }
+          currency: { type: string }
+          items: { type: array, items: { type: object, properties: { sku: { type: string }, quantity: { type: integer }, unitPriceCents: { type: integer } } } }
+    OrderConfirmed:
+      payload: { type: object, required: [orderId], properties: { orderId: { $ref: '#/components/schemas/OrderId' } } }
+    OrderRejected:
+      payload: { type: object, required: [orderId, reason], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reason: { $ref: '#/components/schemas/Reason' } } }
+    OrderCancelled:
+      payload: { type: object, required: [orderId, reason], properties: { orderId: { $ref: '#/components/schemas/OrderId' }, reason: { $ref: '#/components/schemas/Reason' } } }
