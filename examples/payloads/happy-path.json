@@ -1,0 +1,8 @@
+{
+  "customerId": "cust-1",
+  "currency": "MXN",
+  "items": [
+    { "sku": "SKU-001", "quantity": 2, "unitPriceCents": 15000 },
+    { "sku": "SKU-002", "quantity": 1, "unitPriceCents": 8000 }
+  ]
+}

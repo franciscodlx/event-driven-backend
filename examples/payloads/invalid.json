@@ -1,0 +1,5 @@
+{
+  "customerId": "",
+  "currency": "MX",
+  "items": [{ "sku": "SKU-001", "quantity": 0, "unitPriceCents": -5 }]
+}

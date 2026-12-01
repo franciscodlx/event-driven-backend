@@ -1,0 +1,97 @@
+### Peticiones de ejemplo — VS Code (extensión REST Client) o IntelliJ/PhpStorm (HTTP Client).
+### Cada pedido necesita una Idempotency-Key nueva: {{$guid}} (REST Client) / {{$uuid}} (JetBrains).
+
+@orders = http://localhost:8181/api
+@payments = http://localhost:8182
+@inventory = http://localhost:8183
+
+### 1. Camino feliz → CONFIRMED  (copia el `data.id` y el header X-Trace-Id de la respuesta)
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+< ./payloads/happy-path.json
+
+### 2. Consultar el pedido (estado + historial de la saga)
+@orderId = REEMPLAZA-CON-EL-ID
+GET {{orders}}/orders/{{orderId}}
+
+### 3. Sin stock → REJECTED
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+< ./payloads/stock-out.json
+
+### 4. Pago rechazado → compensación → CANCELLED (stock liberado)
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+< ./payloads/payment-declined.json
+
+### 5. Pasarela intermitente → reintentos → CONFIRMED
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+< ./payloads/flaky-gateway.json
+
+### 6. Pasarela caída → DLQ → timeout de saga (~15 s) → CANCELLED
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+< ./payloads/gateway-down.json
+
+### 7. Idempotencia HTTP: ejecuta esta petición dos veces → mismo pedido (Idempotent-Replayed: true)
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: ejemplo-key-fija-001
+
+< ./payloads/happy-path.json
+
+### 8. Misma key con otro body → 422
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: ejemplo-key-fija-001
+
+< ./payloads/stock-out.json
+
+### 9. Validación → 422 con los errores por campo
+POST {{orders}}/orders
+Content-Type: application/json
+Idempotency-Key: {{$guid}}
+
+< ./payloads/invalid.json
+
+### 10. Sin Idempotency-Key → 422
+POST {{orders}}/orders
+Content-Type: application/json
+
+< ./payloads/happy-path.json
+
+### Pago del pedido (COMPLETED / DECLINED / REFUNDED)
+GET {{payments}}/payments/{{orderId}}
+
+### Reserva del pedido (RESERVED / RELEASED / REJECTED)
+GET {{inventory}}/reservations/{{orderId}}
+
+### Stock disponible
+GET {{inventory}}/products
+
+### [Iteración 2] Simular caída de la pasarela (sólo dev)
+PUT {{payments}}/simulator/outage
+Content-Type: application/json
+
+{ "enabled": true }
+
+### [Iteración 2] Terminar la caída
+PUT {{payments}}/simulator/outage
+Content-Type: application/json
+
+{ "enabled": false }
+
+### [Iteración 2] Traza en Jaeger (API); en el navegador: http://localhost:8186/trace/<traceId>
+@traceId = REEMPLAZA-CON-X-TRACE-ID
+GET http://localhost:8186/api/traces/{{traceId}}

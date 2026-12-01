@@ -1,0 +1,5 @@
+{
+  "customerId": "cust-gateway-down",
+  "currency": "MXN",
+  "items": [{ "sku": "SKU-004", "quantity": 1, "unitPriceCents": 5000 }]
+}

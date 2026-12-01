@@ -19,6 +19,8 @@ make e2e       # 9 escenarios end-to-end contra el stack real
 make down      # o `make reset` para borrar volúmenes
 ```
 
+Ejemplos listos para usar (payloads, colección `.http` y demos guiadas por iteración) en [`examples/`](examples).
+
 | URL | |
 |---|---|
 | http://localhost:8181/api/orders | order-service |
