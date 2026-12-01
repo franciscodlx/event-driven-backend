@@ -9,12 +9,14 @@ use Illuminate\Database\Connection;
 use Illuminate\Database\Query\Builder;
 use Messaging\Message;
 use Messaging\Outbox\Outbox;
+use Messaging\Outbox\OutboxMonitor;
 use Messaging\Outbox\OutboxRecord;
+use Messaging\Outbox\OutboxStats;
 use Messaging\Outbox\OutboxStore;
 use Messaging\Support\Clock;
 use Messaging\Tracing\MessageTracing;
 
-final readonly class DatabaseOutbox implements Outbox, OutboxStore
+final readonly class DatabaseOutbox implements Outbox, OutboxMonitor, OutboxStore
 {
     public const string TABLE = 'outbox_messages';
 
@@ -93,6 +95,29 @@ final readonly class DatabaseOutbox implements Outbox, OutboxStore
             ->where('status', self::PUBLISHED)
             ->where('published_at', '<', DbTime::format($before))
             ->delete();
+    }
+
+    public function stats(DateTimeImmutable $now): OutboxStats
+    {
+        $row = $this->db->table(self::TABLE)
+            ->whereIn('status', [self::PENDING, self::FAILED])
+            ->selectRaw('COUNT(*) FILTER (WHERE status = ?) AS pending', [self::PENDING])
+            ->selectRaw('COUNT(*) FILTER (WHERE status = ?) AS failed', [self::FAILED])
+            ->selectRaw('MIN(created_at) FILTER (WHERE status = ?) AS oldest', [self::PENDING])
+            ->first();
+        if ($row === null) { // an aggregate always returns one row; kept for the type system
+            return new OutboxStats(0, 0, 0.0);
+        }
+
+        $oldest = is_string($row->oldest) ? new DateTimeImmutable($row->oldest) : null;
+
+        return new OutboxStats(
+            pending: (int) $row->pending,
+            failed: (int) $row->failed,
+            oldestPendingAgeSeconds: $oldest === null
+                ? 0.0
+                : max(0.0, (float) $now->format('U.u') - (float) $oldest->format('U.u')),
+        );
     }
 
     /**

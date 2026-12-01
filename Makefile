@@ -11,7 +11,8 @@ help: ## Lista los comandos disponibles
 up: ## Construye y levanta todo el stack (Kafka, Postgres, servicios)
 	$(COMPOSE) up -d --build
 	$(COMPOSE) --profile tools build ops-cli
-	@echo "order-api http://localhost:8181 · payment http://localhost:8182 · inventory http://localhost:8183 · kafka-ui http://localhost:8190 · jaeger http://localhost:8186"
+	@echo "order-api http://localhost:8181 · payment http://localhost:8182 · inventory http://localhost:8183 · kafka-ui http://localhost:8190"
+	@echo "jaeger http://localhost:8186 · grafana http://localhost:8187 · prometheus http://localhost:8188 (alertas: /alerts)"
 
 down: ## Detiene el stack (conserva datos)
 	$(COMPOSE) down
@@ -35,6 +36,15 @@ test-php: ## Tests de Laravel (PHPUnit, SQLite en memoria)
 
 test-node: ## Tests de Node (Vitest)
 	cd $(NODE) && pnpm test
+
+alerts-test: ## Valida y prueba las reglas de alerta con promtool (no necesita el stack)
+	docker run --rm --entrypoint promtool -v "$(CURDIR)/infra/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
+	  prom/prometheus:v3.7.3 check rules alerts.yml
+	docker run --rm --entrypoint promtool -v "$(CURDIR)/infra/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
+	  prom/prometheus:v3.7.3 test rules alerts.test.yml
+
+alerts: ## Alertas activas (pending/firing) según Prometheus
+	@curl -fsS http://localhost:8188/api/v1/alerts | jq -r '.data.alerts[] | "\(.state)\t\(.labels.alertname)\t\(.labels.job // .labels.topic // "")\t\(.annotations.summary)"' | column -t -s $$'\t' || true
 
 lint: ## Pint + PHPStan (nivel 8) + ESLint + tsc
 	cd $(ORDER) && vendor/bin/pint --test && vendor/bin/phpstan analyse --no-progress --memory-limit=1G
@@ -65,4 +75,4 @@ outbox: ## Estado del outbox de cada servicio
 	@$(COMPOSE) exec -T postgres psql -U payments -d payments -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 	@$(COMPOSE) exec -T postgres psql -U inventory -d inventory -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 
-.PHONY: help up down reset ps logs e2e test test-php test-node lint install dlq dlq-list dlq-replay outage outbox
+.PHONY: help up down reset ps logs e2e test test-php test-node alerts-test alerts lint install dlq dlq-list dlq-replay outage outbox

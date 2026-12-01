@@ -26,7 +26,7 @@ originó, sino **después y en otro proceso** (el relay del outbox).
   - Node: `node --import @edb/telemetry/register` (paquete aparte) carga el SDK + instrumentación de `http` y `pg`
     (`requireParentSpan`, para que el polling del relay no genere ruido).
 - Logs: `traceId`/`spanId` en cada línea en ambos stacks (procesador Monolog / mixin de pino).
-- Backend local: Jaeger v2 (OTLP/HTTP). En producción basta apuntar `OTEL_EXPORTER_OTLP_ENDPOINT` a un collector.
+- Backend local: Jaeger v2, detrás de un OpenTelemetry Collector desde ADR-0007 (los servicios sólo conocen el collector).
 
 ## Consecuencias
 - \+ Una sola vista de extremo a extremo, latencias por salto y errores visibles sin cambiar código de negocio.

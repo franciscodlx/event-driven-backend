@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Messaging\Outbox;
 
+use Messaging\Metrics\MessagingMetrics;
+use Messaging\Metrics\RelayOutcome;
 use Messaging\RetryPolicy;
 use Messaging\Support\Clock;
 use Messaging\Tracing\MessageTracing;
@@ -31,6 +33,7 @@ final readonly class OutboxRelay
         private LoggerInterface $logger,
         private int $batchSize = 100,
         private ?MessageTracing $tracing = null,
+        private ?MessagingMetrics $metrics = null,
     ) {}
 
     /**
@@ -61,6 +64,7 @@ final readonly class OutboxRelay
                 $error = $report->errorFor($record->id);
                 if ($error === null) {
                     $delivered[] = $record->id;
+                    $this->metrics?->recordRelayed($record, RelayOutcome::Published);
                 } else {
                     $spans[$record->id]->setStatus(StatusCode::STATUS_ERROR, $error);
                     $this->scheduleRetry($record, $error);
@@ -82,6 +86,7 @@ final readonly class OutboxRelay
 
         if (! $this->retryPolicy->canRetry($attempts)) {
             $this->store->markFailed($record->id, $error, $attempts, null);
+            $this->metrics?->recordRelayed($record, RelayOutcome::Failed);
             $this->logger->critical('Outbox message permanently failed; manual intervention required', $context);
 
             return;
@@ -90,6 +95,7 @@ final readonly class OutboxRelay
         $delayMs = $this->retryPolicy->delayMs($attempts);
         $retryAt = $this->clock->now()->modify(sprintf('+%d milliseconds', $delayMs));
         $this->store->markFailed($record->id, $error, $attempts, $retryAt);
+        $this->metrics?->recordRelayed($record, RelayOutcome::RetryScheduled);
         $this->logger->warning('Outbox publish failed; retry scheduled', $context + ['retryInMs' => $delayMs]);
     }
 }

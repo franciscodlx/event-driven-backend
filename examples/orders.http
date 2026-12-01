@@ -95,3 +95,21 @@ Content-Type: application/json
 ### [Iteración 2] Traza en Jaeger (API); en el navegador: http://localhost:8186/trace/<traceId>
 @traceId = REEMPLAZA-CON-X-TRACE-ID
 GET http://localhost:8186/api/traces/{{traceId}}
+
+### [Iteración 3] Alertas activas (pending / firing) — UI: http://localhost:8188/alerts
+GET http://localhost:8188/api/v1/alerts
+
+### [Iteración 3] Reglas de alerta cargadas y su salud
+GET http://localhost:8188/api/v1/rules
+
+### [Iteración 3] PromQL: mensajes procesados por servicio y resultado (más consultas en promql.md)
+GET http://localhost:8188/api/v1/query?query=sum%20by%20(job%2C%20edb_processing_outcome)%20(messaging_process_duration_seconds_count)
+
+### [Iteración 3] PromQL: lag por consumer group
+GET http://localhost:8188/api/v1/query?query=sum%20by%20(consumergroup)%20(kafka_consumergroup_lag)
+
+### [Iteración 3] PromQL: backlog del outbox por servicio
+GET http://localhost:8188/api/v1/query?query=edb_outbox_pending
+
+### [Iteración 3] Dashboard provisionado en Grafana — UI: http://localhost:8187/d/edb-overview
+GET http://localhost:8187/api/dashboards/uid/edb-overview

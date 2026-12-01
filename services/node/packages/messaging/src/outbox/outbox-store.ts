@@ -33,9 +33,23 @@ export interface OutboxStore {
   prunePublished(before: Date): Promise<number>;
 }
 
+/** Point-in-time health of an outbox table (sampled by the `edb.outbox.*` gauges). */
+export interface OutboxStats {
+  /** Messages waiting to be published, including the ones scheduled for a retry. */
+  pending: number;
+  /** Messages that exhausted their retries and need manual intervention. */
+  failed: number;
+  /** Age of the oldest pending message; 0 when there is none. Growing means the relay is stuck. */
+  oldestPendingAgeSeconds: number;
+}
+
+export interface OutboxMonitor {
+  stats(): Promise<OutboxStats>;
+}
+
 const RELAY_LOCK_ID = 7_270_001;
 
-export class PgOutboxStore implements OutboxStore {
+export class PgOutboxStore implements OutboxStore, OutboxMonitor {
   constructor(
     private readonly pool: pg.Pool,
     private readonly clock: Clock,
@@ -84,6 +98,23 @@ export class PgOutboxStore implements OutboxStore {
       });
       return true;
     });
+  }
+
+  async stats(): Promise<OutboxStats> {
+    const { rows } = await this.pool.query<{ pending: string; failed: string; oldest: Date | null }>(
+      `SELECT COUNT(*) FILTER (WHERE status = 'pending') AS pending,
+              COUNT(*) FILTER (WHERE status = 'failed')  AS failed,
+              MIN(created_at) FILTER (WHERE status = 'pending') AS oldest
+         FROM outbox_messages
+        WHERE status IN ('pending', 'failed')`,
+    );
+    const row = rows[0];
+    const oldest = row?.oldest ?? null;
+    return {
+      pending: Number(row?.pending ?? 0),
+      failed: Number(row?.failed ?? 0),
+      oldestPendingAgeSeconds: oldest ? Math.max(0, (this.clock.now().getTime() - oldest.getTime()) / 1000) : 0,
+    };
   }
 
   async prunePublished(before: Date): Promise<number> {

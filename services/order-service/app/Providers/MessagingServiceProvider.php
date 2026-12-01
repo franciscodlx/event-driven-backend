@@ -19,7 +19,9 @@ use Messaging\Infrastructure\Kafka\KafkaConfig;
 use Messaging\Infrastructure\Kafka\KafkaConsumerLoop;
 use Messaging\Infrastructure\Kafka\RdKafkaProducer;
 use Messaging\MessageFactory;
+use Messaging\Metrics\MessagingMetrics;
 use Messaging\Outbox\Outbox;
+use Messaging\Outbox\OutboxMonitor;
 use Messaging\Outbox\OutboxRelay;
 use Messaging\Outbox\OutboxStore;
 use Messaging\RetryPolicy;
@@ -30,6 +32,7 @@ use Messaging\Support\SystemClock;
 use Messaging\Support\SystemSleeper;
 use Messaging\Support\TransactionManager;
 use Messaging\Support\UuidV7Generator;
+use Messaging\Telemetry\TelemetryFlusher;
 use Messaging\Tracing\MessageTracing;
 use Messaging\Transport\Producer;
 use Psr\Log\LoggerInterface;
@@ -48,6 +51,8 @@ final class MessagingServiceProvider extends ServiceProvider
         // Resolves the globals lazily: the OpenTelemetry SDK (if enabled through OTEL_* env vars)
         // registers itself during composer autoload, before any service is built.
         $this->app->singleton(MessageTracing::class, fn () => MessageTracing::fromGlobals());
+        $this->app->singleton(MessagingMetrics::class, fn () => MessagingMetrics::fromGlobals());
+        $this->app->singleton(TelemetryFlusher::class, fn () => TelemetryFlusher::fromGlobals());
         $this->app->singleton(TransactionManager::class, fn (Application $app) => new DatabaseTransactionManager($app->make(ConnectionInterface::class)));
 
         $this->app->singleton(MessageFactory::class, fn (Application $app) => new MessageFactory(
@@ -63,6 +68,7 @@ final class MessagingServiceProvider extends ServiceProvider
         ));
         $this->app->alias(DatabaseOutbox::class, Outbox::class);
         $this->app->alias(DatabaseOutbox::class, OutboxStore::class);
+        $this->app->alias(DatabaseOutbox::class, OutboxMonitor::class);
 
         $this->app->singleton(Inbox::class, fn (Application $app) => new DatabaseInbox(
             $app->make(ConnectionInterface::class),
@@ -83,6 +89,7 @@ final class MessagingServiceProvider extends ServiceProvider
             $app->make(LoggerInterface::class),
             (int) config('messaging.outbox.batch_size'),
             $app->make(MessageTracing::class),
+            $app->make(MessagingMetrics::class),
         ));
 
         $this->app->singleton(HandlerMap::class);
@@ -103,6 +110,7 @@ final class MessagingServiceProvider extends ServiceProvider
             $app->make(Sleeper::class),
             $app->make(LoggerInterface::class),
             $app->make(MessageTracing::class),
+            $app->make(MessagingMetrics::class),
         ));
 
         $this->app->singleton(KafkaConsumerLoop::class, fn (Application $app) => new KafkaConsumerLoop(
@@ -110,7 +118,7 @@ final class MessagingServiceProvider extends ServiceProvider
             (string) config('messaging.consumer.name'),
             $app->make(MessageConsumer::class),
             $app->make(LoggerInterface::class),
-            $app->make(MessageTracing::class),
+            $app->make(TelemetryFlusher::class),
         ));
     }
 

@@ -68,7 +68,7 @@ Cliente        order-service                Kafka              inventory        
 | Consistencia eventual acotada | Timeouts de saga + compensaciones reintentadas |
 
 ## Observabilidad
-- **Trazas distribuidas** (OpenTelemetry → Jaeger en http://localhost:8186): el `traceparent` se guarda con la fila
+- **Trazas distribuidas** (OpenTelemetry → collector → Jaeger en http://localhost:8186): el `traceparent` se guarda con la fila
   del outbox y viaja en las cabeceras Kafka, así un pedido es una sola traza a través de los 3 servicios
   ([ADR-0005](adr/0005-distributed-tracing.md)). `X-Trace-Id` en cada respuesta HTTP.
 
@@ -85,5 +85,17 @@ Cliente        order-service                Kafka              inventory        
   ```
 - Logs JSON en ambos stacks con `traceId`/`spanId`, `messageId`, `correlationId` (= orderId) y `causationId`.
 - `X-Request-Id` en HTTP; historial de la saga en `GET /api/orders/{id}`.
+- **Métricas y alertas** ([ADR-0007](adr/0007-metrics-and-alerting.md)):
+
+  ```
+  order-relay · order-consumer ─┐                    ┌─ traces ──▶ Jaeger        :8186
+  payment-service ──────────────┼─ OTLP ─▶ collector ┤
+  inventory-service ────────────┘                    └─ metrics ─▶ Prometheus    :8188 ─▶ Grafana :8187
+  kafka (lag, offsets DLQ) ──▶ kafka-exporter ─────────────────────▶ Prometheus      (alerts.yml + runbooks)
+  ```
+
+  Métricas del kit (iguales en PHP y Node): `messaging.process.duration` por resultado, reintentos, mensajes
+  relayados, backlog y antigüedad del outbox; del order-service: pedidos por estado y sagas activas/vencidas.
+  Nueve alertas con runbook en [`runbooks.md`](runbooks.md), probadas con `promtool`.
 - Kafka UI en http://localhost:8190 para tópicos, DLQs y lag de consumer groups.
 - DLQ inspeccionable y reprocesable con `ops-cli` ([ADR-0006](adr/0006-dlq-replay.md)).

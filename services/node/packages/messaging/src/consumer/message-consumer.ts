@@ -5,6 +5,7 @@ import { errorMessage, MalformedMessageError, NonRetryableError } from '../error
 import type { Inbox } from '../inbox/inbox.js';
 import type { RetryPolicy } from '../retry-policy.js';
 import { sleep, type Sleeper } from '../support.js';
+import type { MessagingMetrics } from '../metrics.js';
 import { markFailed, MessageTracing } from '../tracing.js';
 import type { DeadLetterQueue } from './dead-letter-queue.js';
 import type { HandlerMap } from './handler-map.js';
@@ -20,6 +21,7 @@ export interface MessageConsumerDeps {
   logger: Logger;
   sleeper?: Sleeper;
   tracing?: MessageTracing;
+  metrics?: MessagingMetrics;
 }
 
 /**
@@ -28,6 +30,8 @@ export interface MessageConsumerDeps {
  *
  * Retries are blocking on purpose: the partition does not advance until the message is processed
  * or parked, which preserves per-aggregate ordering; the retry policy bounds the stall.
+ *
+ * Every outcome is measured (`messaging.process.duration`, ADR-0007).
  *
  * Processing runs inside a CONSUMER span continuing the producer's trace; it is active while the
  * handler runs, so messages written to the outbox join the same trace.
@@ -43,9 +47,11 @@ export class MessageConsumer {
 
   /** `beforeRetry` lets the transport keep the group session alive (heartbeats) while waiting. */
   process(raw: ConsumedMessage, beforeRetry: () => Promise<void> = async () => undefined): Promise<ProcessingOutcome> {
+    const startedAt = performance.now();
     return this.tracing.process(raw, this.deps.consumerName, async (span) => {
       const outcome = await this.processWithin(span, raw, beforeRetry);
       span.setAttribute('edb.processing.outcome', outcome);
+      this.deps.metrics?.recordProcessed(raw, this.deps.consumerName, outcome, (performance.now() - startedAt) / 1000);
       return outcome;
     });
   }
@@ -89,6 +95,7 @@ export class MessageConsumer {
           return this.deadLetter(span, raw, error, attempt, context);
         }
         const retryInMs = this.deps.retryPolicy.delayMs(attempt);
+        this.deps.metrics?.recordRetry(raw, this.deps.consumerName);
         span.addEvent('retry', { attempt, retryInMs, error: errorMessage(error) });
         logger.warn(
           { ...context, attempt, retryInMs, error: errorMessage(error) },

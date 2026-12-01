@@ -1,0 +1,130 @@
+# promtool test rules infra/prometheus/alerts.test.yml   (make alerts-test)
+rule_files: [alerts.yml]
+evaluation_interval: 10s
+
+tests:
+  - name: relay stalled vs. healthy backlog
+    interval: 10s
+    input_series:
+      - series: 'edb_outbox_oldest_pending_age_seconds{job="payment-service", instance="payment-service"}'
+        values: '0+10x20'        # keeps growing: nothing is being published
+      - series: 'edb_outbox_oldest_pending_age_seconds{job="inventory-service", instance="inventory-service"}'
+        values: '0 1 0 2 0 1 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: OutboxRelayStalled
+        exp_alerts: []          # 60 s is not "> 60" yet
+      - eval_time: 3m
+        alertname: OutboxRelayStalled
+        exp_alerts:
+          - exp_labels: { severity: critical, job: payment-service }
+            exp_annotations:
+              summary: "payment-service: el outbox no se está publicando"
+              description: "El mensaje pendiente más antiguo tiene 3m 0s. El relay está caído o Kafka no acepta escrituras; los eventos se acumulan (no se pierden)."
+              runbook: docs/runbooks.md#outboxrelaystalled
+
+  - name: failed outbox messages
+    interval: 10s
+    input_series:
+      - series: 'edb_outbox_failed{job="order-service", instance="order-relay"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: OutboxMessagesFailed
+        exp_alerts:
+          - exp_labels: { severity: critical, job: order-service }
+            exp_annotations:
+              summary: "order-service: 2 mensaje(s) del outbox agotaron sus reintentos"
+              description: "Quedaron en status='failed' y no se reintentarán solos: requieren intervención manual."
+              runbook: docs/runbooks.md#outboxmessagesfailed
+
+  - name: messages arriving at a DLQ
+    interval: 30s
+    input_series:
+      - series: 'kafka_topic_partition_current_offset{topic="payment.commands.dlq", partition="0"}'
+        values: '0 0 0 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'kafka_topic_partition_current_offset{topic="payment.commands", partition="0"}'
+        values: '0+5x20'        # normal traffic must not alert
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: DeadLetterQueueReceivingMessages
+        exp_alerts:
+          - exp_labels: { severity: warning, topic: payment.commands.dlq }
+            exp_annotations:
+              summary: "Llegaron mensajes a payment.commands.dlq"
+              description: "1 mensaje(s) en los últimos 5 min. Inspecciónalos con `make dlq-list` y reprocésalos con `make dlq-replay` tras corregir la causa."
+              runbook: docs/runbooks.md#deadletterqueuereceivingmessages
+      - eval_time: 10m
+        alertname: DeadLetterQueueReceivingMessages
+        exp_alerts: []          # resolves by itself once nothing new arrives
+
+  - name: dead-letter ratio
+    interval: 1m
+    input_series:
+      - series: 'messaging_process_duration_seconds_count{job="payment-service", edb_processing_outcome="processed"}'
+        values: '0+60x15'
+      - series: 'messaging_process_duration_seconds_count{job="payment-service", edb_processing_outcome="dead_lettered"}'
+        values: '0+10x15'
+      - series: 'messaging_process_duration_seconds_count{job="inventory-service", edb_processing_outcome="processed"}'
+        values: '0+60x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: DeadLetterRateHigh
+        exp_alerts:
+          - exp_labels: { severity: critical, job: payment-service }
+            exp_annotations:
+              summary: "payment-service: 14.29% de los mensajes terminan en la DLQ"
+              description: "No es un mensaje venenoso aislado: probablemente una dependencia caída o un contrato roto."
+              runbook: docs/runbooks.md#deadletterratehigh
+
+  - name: consumer lag
+    interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_lag{consumergroup="order-service", topic="payment.events", partition="0"}'
+        values: '150x10'
+      - series: 'kafka_consumergroup_lag{consumergroup="order-service", topic="payment.events", partition="1"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ConsumerLagHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, consumergroup: order-service, topic: payment.events }
+            exp_annotations:
+              summary: "order-service lleva 150 mensajes de retraso en payment.events"
+              description: "El consumidor no da abasto o está bloqueado en reintentos de un mensaje."
+              runbook: docs/runbooks.md#consumerlaghigh
+
+  - name: saga expiry stalled
+    interval: 10s
+    input_series:
+      - series: 'edb_saga_overdue{job="order-service", instance="order-relay"}'
+        values: '0 1 0 0 3x12'  # a blip is normal (expired within seconds); persisting is not
+    alert_rule_test:
+      - eval_time: 30s
+        alertname: SagaExpiryStalled
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: SagaExpiryStalled
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "3 saga(s) vencidas sin expirar"
+              description: "`saga:expire` corre cada 5 s; si hay sagas vencidas durante 1 min el scheduler no está corriendo y los pedidos quedan colgados en PENDING."
+              runbook: docs/runbooks.md#sagaexpirystalled
+
+  - name: a service stops reporting
+    interval: 30s
+    input_series:
+      - series: 'edb_outbox_pending{job="order-service", instance="order-relay"}'
+        values: '0x10'
+      - series: 'edb_outbox_pending{job="inventory-service", instance="inventory-service"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ServiceMetricsMissing
+        exp_alerts:
+          - exp_labels: { severity: warning, job: payment-service }
+            exp_annotations:
+              summary: "payment-service no reporta métricas"
+              description: "El proceso del relay está caído o no llega al collector. Las demás alertas de ese servicio quedan ciegas."
+              runbook: docs/runbooks.md#servicemetricsmissing

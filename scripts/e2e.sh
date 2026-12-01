@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # End-to-end scenarios against the running stack (make up). Each one exercises a pattern:
 #   saga happy path · rejection · compensation · retries · DLQ + timeout · HTTP idempotency ·
-#   duplicate delivery (outbox re-publish → inbox dedupe) · distributed tracing · DLQ replay
+#   duplicate delivery (outbox re-publish → inbox dedupe) · distributed tracing · DLQ replay ·
+#   metrics + alerting
 set -euo pipefail
 
 ORDERS=${ORDERS_URL:-http://localhost:8181/api}
 INVENTORY=${INVENTORY_URL:-http://localhost:8183}
 PAYMENTS=${PAYMENTS_URL:-http://localhost:8182}
 JAEGER=${JAEGER_URL:-http://localhost:8186}
+PROMETHEUS=${PROMETHEUS_URL:-http://localhost:8188}
+GRAFANA=${GRAFANA_URL:-http://localhost:8187}
 TIMEOUT=${E2E_TIMEOUT:-60}
 
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -134,6 +137,32 @@ ops dlq replay payment.commands --key "$parked" >/dev/null
 sleep 3
 docker compose logs payment-service 2>/dev/null | grep "$parked" | grep -q 'Duplicate message skipped' &&
   green "✓ replaying twice is harmless (inbox dedupe)" || fail "second replay was not deduplicated"
+
+step "10. Metrics & alerts: the 3 services report to Prometheus; the DLQ arrival fires an alert"
+prom() { curl -fsS --data-urlencode "query=$1" "$PROMETHEUS/api/v1/query" | jq -r "$2"; }
+deadline=$((SECONDS + 45)) jobs=""
+while ((SECONDS < deadline)); do
+  jobs=$(prom 'sum by (job) (messaging_process_duration_seconds_count{edb_processing_outcome="processed"})' \
+    '[.data.result[].metric.job] | sort | join(",")')
+  [[ $jobs == "inventory-service,order-service,payment-service" ]] && break
+  sleep 3
+done
+[[ $jobs == "inventory-service,order-service,payment-service" ]] &&
+  green "✓ messaging.process.duration reported by $jobs" || fail "processing metrics only from: ${jobs:-nothing}"
+gauges=$(prom 'count(edb_outbox_pending) + count(edb_saga_active) + count(kafka_consumergroup_lag)' '.data.result[0].value[1] // 0')
+((gauges >= 5)) && green "✓ outbox/saga gauges and consumer lag are scraped" || fail "missing gauges ($gauges series)"
+rules=$(curl -fsS "$PROMETHEUS/api/v1/rules" | jq '[.data.groups[].rules[] | select(.health == "ok")] | length')
+((rules >= 9)) && green "✓ $rules alert rules loaded and healthy" || fail "only $rules healthy alert rules"
+deadline=$((SECONDS + 60)) alert=""
+while ((SECONDS < deadline)); do
+  alert=$(curl -fsS "$PROMETHEUS/api/v1/alerts" |
+    jq -r '.data.alerts[] | select(.labels.alertname == "DeadLetterQueueReceivingMessages" and .labels.topic == "payment.commands.dlq") | .state' | head -1)
+  [[ $alert == firing ]] && break
+  sleep 3
+done
+[[ $alert == firing ]] && green "✓ DeadLetterQueueReceivingMessages is firing for payment.commands.dlq" || fail "DLQ alert state: ${alert:-absent}"
+[[ $(curl -fsS "$GRAFANA/api/dashboards/uid/edb-overview" | jq -r '.dashboard.title') == "Event-driven backend" ]] &&
+  green "✓ Grafana dashboard provisioned: $GRAFANA/d/edb-overview"
 
 printf '\n'
 green "All scenarios passed."

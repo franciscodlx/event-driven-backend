@@ -1,0 +1,96 @@
+# Alert rules (ADR-0007). Every alert links to its runbook in docs/runbooks.md.
+# Unit tests: infra/prometheus/alerts.test.yml (`make alerts-test`).
+groups:
+  - name: edb-outbox
+    rules:
+      - alert: OutboxRelayStalled
+        expr: max by (job) (edb_outbox_oldest_pending_age_seconds) > 60
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }}: el outbox no se está publicando"
+          description: "El mensaje pendiente más antiguo tiene {{ $value | humanizeDuration }}. El relay está caído o Kafka no acepta escrituras; los eventos se acumulan (no se pierden)."
+          runbook: docs/runbooks.md#outboxrelaystalled
+
+      - alert: OutboxMessagesFailed
+        expr: max by (job) (edb_outbox_failed) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value }} mensaje(s) del outbox agotaron sus reintentos"
+          description: "Quedaron en status='failed' y no se reintentarán solos: requieren intervención manual."
+          runbook: docs/runbooks.md#outboxmessagesfailed
+
+  - name: edb-consumers
+    rules:
+      - alert: DeadLetterQueueReceivingMessages
+        expr: sum by (topic) (increase(kafka_topic_partition_current_offset{topic=~".+\\.dlq"}[5m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "Llegaron mensajes a {{ $labels.topic }}"
+          description: "{{ $value | humanize }} mensaje(s) en los últimos 5 min. Inspecciónalos con `make dlq-list` y reprocésalos con `make dlq-replay` tras corregir la causa."
+          runbook: docs/runbooks.md#deadletterqueuereceivingmessages
+
+      - alert: DeadLetterRateHigh
+        expr: |
+          sum by (job) (rate(messaging_process_duration_seconds_count{edb_processing_outcome="dead_lettered"}[5m]))
+            / sum by (job) (rate(messaging_process_duration_seconds_count[5m])) > 0.05
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value | humanizePercentage }} de los mensajes terminan en la DLQ"
+          description: "No es un mensaje venenoso aislado: probablemente una dependencia caída o un contrato roto."
+          runbook: docs/runbooks.md#deadletterratehigh
+
+      - alert: ConsumerLagHigh
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 100
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.consumergroup }} lleva {{ $value }} mensajes de retraso en {{ $labels.topic }}"
+          description: "El consumidor no da abasto o está bloqueado en reintentos de un mensaje."
+          runbook: docs/runbooks.md#consumerlaghigh
+
+      - alert: MessageProcessingSlow
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(messaging_process_duration_seconds_bucket{edb_processing_outcome="processed"}[5m]))) > 2
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }}: p95 de procesamiento en {{ $value | humanizeDuration }}"
+          description: "Incluye reintentos en sitio: suele indicar una dependencia lenta o intermitente."
+          runbook: docs/runbooks.md#messageprocessingslow
+
+  - name: edb-saga
+    rules:
+      - alert: SagaExpiryStalled
+        expr: max(edb_saga_overdue) > 0
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value }} saga(s) vencidas sin expirar"
+          description: "`saga:expire` corre cada 5 s; si hay sagas vencidas durante 1 min el scheduler no está corriendo y los pedidos quedan colgados en PENDING."
+          runbook: docs/runbooks.md#sagaexpirystalled
+
+  - name: edb-telemetry
+    rules:
+      - alert: ServiceMetricsMissing
+        expr: |
+          absent(edb_outbox_pending{job="order-service"})
+            or absent(edb_outbox_pending{job="payment-service"})
+            or absent(edb_outbox_pending{job="inventory-service"})
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.job }} no reporta métricas"
+          description: "El proceso del relay está caído o no llega al collector. Las demás alertas de ese servicio quedan ciegas."
+          runbook: docs/runbooks.md#servicemetricsmissing
+
+      - alert: ScrapeTargetDown
+        expr: up == 0
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "Prometheus no puede leer {{ $labels.job }}"
+          runbook: docs/runbooks.md#scrapetargetdown

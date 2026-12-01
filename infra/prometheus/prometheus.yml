@@ -1,0 +1,23 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # Application metrics pushed over OTLP to the collector (job/instance come from the OTel resource).
+  - job_name: otel-collector-apps
+    honor_labels: true
+    static_configs: [{ targets: ['otel-collector:8889'] }]
+
+  # The collector's own health (dropped/refused telemetry).
+  - job_name: otel-collector
+    static_configs: [{ targets: ['otel-collector:8888'] }]
+
+  # Consumer-group lag and topic offsets (DLQ size) straight from the broker.
+  - job_name: kafka-exporter
+    static_configs: [{ targets: ['kafka-exporter:9308'] }]
+
+  - job_name: prometheus
+    static_configs: [{ targets: ['localhost:9090'] }]

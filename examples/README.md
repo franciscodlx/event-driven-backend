@@ -8,6 +8,8 @@ Con el stack levantado (`make up`). Cada iteración deja sus ejemplos aquí.
 | `orders.http` | todas las peticiones listas para VS Code (REST Client) o IntelliJ/PhpStorm (HTTP Client) |
 | `iteration-1-saga.sh` | **Iteración 1** — envía cada payload y muestra estado final + historial de la saga, idempotencia y validación |
 | `iteration-2-observability.sh` | **Iteración 2** — traza en Jaeger a través de los 3 servicios; caída de pasarela → DLQ → `ops-cli` replay → reembolso |
+| `iteration-3-metrics.sh` | **Iteración 3** — tráfico mixto + lectura de métricas con PromQL; alerta real `SagaExpiryStalled` (scheduler caído) y su recuperación |
+| `promql.md` | **Iteración 3** — catálogo de consultas PromQL (throughput, p95, DLQ, outbox, lag, negocio) |
 
 Con `curl`:
 

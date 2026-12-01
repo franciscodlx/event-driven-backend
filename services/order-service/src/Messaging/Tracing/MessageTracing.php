@@ -15,7 +15,6 @@ use OpenTelemetry\API\Trace\TracerProviderInterface;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\Propagation\NoopTextMapPropagator;
 use OpenTelemetry\Context\Propagation\TextMapPropagatorInterface;
-use OpenTelemetry\SDK\Trace\TracerProviderInterface as SdkTracerProvider;
 
 /**
  * Carries W3C trace context across the asynchronous hops of the messaging kit:
@@ -33,7 +32,7 @@ final readonly class MessageTracing
     private TracerInterface $tracer;
 
     public function __construct(
-        private TracerProviderInterface $provider,
+        TracerProviderInterface $provider,
         private TextMapPropagatorInterface $propagator,
     ) {
         $this->tracer = $provider->getTracer(self::INSTRUMENTATION);
@@ -116,16 +115,5 @@ final readonly class MessageTracing
         $this->propagator->inject($carrier, null, $span->storeInContext(Context::getCurrent()));
 
         return $carrier;
-    }
-
-    /**
-     * Exports buffered spans. Long-running workers call it when idle so traces show up promptly
-     * without giving up batching while busy.
-     */
-    public function flush(): void
-    {
-        if ($this->provider instanceof SdkTracerProvider) {
-            $this->provider->forceFlush();
-        }
     }
 }

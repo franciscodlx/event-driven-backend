@@ -18,6 +18,7 @@
     "@eslint/js": "^9.17.0",
     "@opentelemetry/context-async-hooks": "3.1.1",
     "@opentelemetry/core": "3.1.1",
+    "@opentelemetry/sdk-metrics": "3.1.1",
     "@opentelemetry/sdk-trace": "3.1.1",
     "@types/node": "^22.10.2",
     "@types/pg": "^8.11.10",

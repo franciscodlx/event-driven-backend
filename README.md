@@ -9,13 +9,14 @@ en **Laravel** y **Node.js** sobre **Kafka**.
 | `inventory-service` | Node 22 · TypeScript · KafkaJS · Fastify | Reserva / liberación de stock |
 | `payment-service` | Node 22 · TypeScript · KafkaJS · Fastify | Cobro / reembolso (gateway simulado) |
 | `ops-cli` | Node 22 · TypeScript | Inspección y *replay* de DLQ |
-| Infra | Kafka 3.9 (KRaft) · Postgres 17 · Kafka UI · Jaeger 2 | Base de datos por servicio, DLQ por tópico, trazas |
+| Infra | Kafka 3.9 (KRaft) · Postgres 17 · Kafka UI | Base de datos por servicio, DLQ por tópico |
+| Observabilidad | OTel Collector · Jaeger 2 · Prometheus 3 · Grafana 12 · kafka-exporter | Trazas, métricas, alertas con runbook |
 
 ## Arranque rápido
 
 ```bash
 make up        # construye y levanta todo (≈1 min la primera vez)
-make e2e       # 9 escenarios end-to-end contra el stack real
+make e2e       # 10 escenarios end-to-end contra el stack real
 make down      # o `make reset` para borrar volúmenes
 ```
 
@@ -28,6 +29,8 @@ Ejemplos listos para usar (payloads, colección `.http` y demos guiadas por iter
 | http://localhost:8182/payments/{orderId} | pagos |
 | http://localhost:8190 | Kafka UI (tópicos, DLQ, lag) |
 | http://localhost:8186 | Jaeger (trazas distribuidas) |
+| http://localhost:8187 | Grafana — dashboard *Event-driven backend* (sin login) |
+| http://localhost:8188/alerts | Prometheus — alertas |
 
 ### Probarlo a mano
 
@@ -53,6 +56,7 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | `cust-gateway-down` | `CANCELLED` (~15 s) | DLQ → timeout de saga → compensación |
 | misma `Idempotency-Key` | mismo pedido / 422 si cambia el body | idempotencia HTTP |
 | `make outage ON=true`, pedido, `make outage ON=false`, `make dlq-replay …` | `CANCELLED` + pago reembolsado | replay de DLQ + respuesta tardía compensada |
+| cualquier mensaje a DLQ | alerta `DeadLetterQueueReceivingMessages` | métricas + alertas |
 
 ## Qué patrones cubre y dónde
 
@@ -67,16 +71,22 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | Idempotencia de negocio | unicidad saga/pedido | 1 pago y 1 reserva por pedido |
 | Trazas distribuidas (OTel) | `src/Messaging/Tracing`, `app/Http/Middleware/TraceRequests.php` | `packages/messaging/src/tracing.ts`, `packages/telemetry` |
 | Replay de DLQ | — | `packages/messaging/src/dlq`, `apps/ops-cli` |
+| Métricas (OTel) | `src/Messaging/Metrics`, `src/Messaging/Telemetry`, `Ordering/Infrastructure/Telemetry` | `packages/messaging/src/metrics.ts` |
+| Alertas + runbooks | `infra/prometheus/alerts.yml` (+ tests), [`docs/runbooks.md`](docs/runbooks.md) | ← compartidas |
 
 Diseño y decisiones: [`docs/architecture.md`](docs/architecture.md) · ADRs en [`docs/adr/`](docs/adr) ·
+runbooks en [`docs/runbooks.md`](docs/runbooks.md) ·
 contrato en [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 
 ## Estructura
 
 ```
 contracts/                 AsyncAPI 3 + reglas de evolución del envelope
-docs/                      arquitectura y ADRs
+docs/                      arquitectura, ADRs y runbooks de alertas
 infra/                     init de Postgres (DB por servicio) y creación de tópicos/DLQ
+  otel-collector/          pipeline de telemetría (traces → Jaeger, metrics → Prometheus)
+  prometheus/              scrape, alerts.yml y sus tests (promtool)
+  grafana/                 datasources y dashboard provisionados
 scripts/e2e.sh             escenarios end-to-end
 services/order-service/    Laravel
   src/Messaging/           kit reutilizable (envelope, outbox, inbox, consumer, Kafka)
@@ -94,16 +104,19 @@ services/node/             monorepo pnpm
 ## Calidad
 
 ```bash
-make test   # PHPUnit (46) + Vitest (42)
-make lint   # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
+make test         # PHPUnit (52) + Vitest (45)
+make lint         # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
+make alerts-test  # promtool: sintaxis + tests unitarios de las 9 alertas (no necesita el stack)
 ```
 
 - Dominio puro sin framework (saga, agregados) → tests unitarios sin IO.
 - Pipeline de mensajería probado con dobles en memoria (inbox con rollback real, productor que falla a demanda).
 - Tests feature de Laravel recorren HTTP → outbox → consumer → saga sobre una base real (SQLite en memoria).
 - La propagación de trazas (petición → outbox → relay → cabeceras → consumer) se prueba en ambos kits con un SDK en memoria.
-- `make e2e` valida los 9 escenarios contra Kafka + Postgres reales (incluye que la traza llegue a Jaeger desde los 3 servicios).
-- CI (`.github/workflows/ci.yml`): Pint/PHPStan/PHPUnit y tsc/ESLint/Vitest en paralelo; después el e2e completo.
+- Las métricas de ambos kits se prueban con el SDK en memoria (mismos nombres/atributos en PHP y Node).
+- `make e2e` valida los 10 escenarios contra Kafka + Postgres reales (incluye que la traza llegue a Jaeger desde los
+  3 servicios, que los 3 reporten métricas a Prometheus y que la alerta de DLQ se dispare).
+- CI (`.github/workflows/ci.yml`): Pint/PHPStan/PHPUnit, tsc/ESLint/Vitest y promtool en paralelo; después el e2e.
 
 ## Operación
 
@@ -114,7 +127,8 @@ make lint   # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
 | `make dlq-list TOPIC=payment.commands` | DLQ resumida (id, tipo, key, intentos, error) |
 | `make dlq-replay TOPIC=payment.commands ARGS="--key <orderId>"` | reinyecta al tópico original (`--id`, `--type`, `--all`, `--dry-run`) |
 | `make outage ON=true\|false` | simula la caída de la pasarela de pagos (sólo dev) |
-| `OTEL_SDK_DISABLED=true make up` | apagar las trazas |
+| `make alerts` | alertas pending/firing (también en Grafana y http://localhost:8188/alerts) |
+| `OTEL_SDK_DISABLED=true make up` | apagar trazas y métricas |
 | `make outbox` | estado del outbox de cada servicio |
 | `SAGA_STEP_TIMEOUT_SECONDS=30 make up` | cambiar el timeout de paso de la saga |
 
@@ -127,7 +141,7 @@ Todos manejan `SIGTERM` para apagado ordenado. Los servicios Node corren consume
 - Kafka con replicación ≥ 3, `min.insync.replicas=2`, TLS/SASL; secretos fuera del compose (la `APP_KEY` del
   compose es sólo de desarrollo).
 - CDC (Debezium) en lugar de polling si el volumen lo exige.
-- Métricas (lag de consumer groups, outbox pendiente/fallido, tamaño de DLQ) y alertas sobre
-  `outbox_messages.status = 'failed'`; OpenTelemetry Collector en lugar de exportar directo a Jaeger.
+- Alertmanager (o Grafana Alerting) para enrutar las alertas por `severity` a guardia/Slack; retención y HA de
+  Prometheus (o un backend remoto vía el collector).
 - Deshabilitar `SIMULATOR_CONTROLS` (y el gateway simulado) fuera de desarrollo.
 - Registry de esquemas (Avro/Protobuf) si el número de consumidores crece.

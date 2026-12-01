@@ -1,11 +1,13 @@
 name: event-driven-backend
 
-# OpenTelemetry → Jaeger (OTLP/HTTP). Same variables for PHP and Node; only the service name differs.
+# OpenTelemetry → collector (OTLP/HTTP) → Jaeger (traces) + Prometheus (metrics). Same variables for
+# PHP and Node; only the service name / instance differ.
 x-otel-env: &otel-env
-  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
   OTEL_TRACES_EXPORTER: otlp
-  OTEL_METRICS_EXPORTER: none
+  OTEL_METRICS_EXPORTER: otlp
+  OTEL_METRIC_EXPORT_INTERVAL: "10000"
   OTEL_LOGS_EXPORTER: none
   OTEL_PROPAGATORS: tracecontext,baggage
   OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
@@ -17,6 +19,9 @@ x-order-service: &order-service
     <<: *otel-env
     OTEL_PHP_AUTOLOAD_ENABLED: "true"
     OTEL_SERVICE_NAME: order-service
+    # Short-lived PHP processes (HTTP requests, scheduled commands) would each restart cumulative
+    # counters; only the long-running relay and consumer export metrics.
+    OTEL_METRICS_EXPORTER: none
     APP_NAME: order-service
     APP_ENV: local
     APP_DEBUG: "false"
@@ -94,9 +99,52 @@ services:
       kafka: { condition: service_healthy }
     restart: "no"
 
+  # ---------------------------------------------------------------- observability (ADR-0005, ADR-0007)
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.138.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes: [./infra/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro]
+    depends_on: [jaeger]
+    # OTLP (4317/4318) and /metrics (8888/8889) stay on the internal network.
+
   jaeger:
     image: jaegertracing/jaeger:2.12.0
-    ports: ["127.0.0.1:8186:16686"]   # UI; OTLP (4317/4318) stays on the internal network
+    ports: ["127.0.0.1:8186:16686"]   # UI
+
+  prometheus:
+    image: prom/prometheus:v3.7.3
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=2d
+      - --web.enable-lifecycle
+    volumes:
+      - ./infra/prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports: ["127.0.0.1:8188:9090"]
+    depends_on: [otel-collector, kafka-exporter]
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.9.0
+    command: ["--kafka.server=kafka:9092", "--topic.filter=^[^_].*", "--group.filter=.*"]
+    restart: unless-stopped   # retries until the broker is reachable
+    depends_on:
+      kafka: { condition: service_healthy }
+
+  grafana:
+    image: grafana/grafana:12.2.1
+    environment:
+      # Local dev only: anonymous admin, no login screen.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/event-driven-backend.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:8187:3000"]
+    depends_on: [prometheus]
 
   kafka-ui:
     image: kafbat/kafka-ui:v1.3.0
@@ -124,7 +172,8 @@ services:
     <<: *order-service
     environment:
       <<: *order-env
-      OTEL_RESOURCE_ATTRIBUTES: edb.process=outbox-relay
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=order-relay,edb.process=outbox-relay
     command: ["php", "artisan", "outbox:relay"]
     healthcheck: { disable: true }
 
@@ -132,7 +181,8 @@ services:
     <<: *order-service
     environment:
       <<: *order-env
-      OTEL_RESOURCE_ATTRIBUTES: edb.process=consumer
+      OTEL_METRICS_EXPORTER: otlp
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=order-consumer,edb.process=consumer
     command: ["php", "artisan", "messaging:consume"]
     healthcheck: { disable: true }
 
@@ -149,6 +199,7 @@ services:
     environment:
       <<: *otel-env
       OTEL_SERVICE_NAME: payment-service
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=payment-service
       DATABASE_URL: postgres://payments:payments@postgres:5432/payments
       KAFKA_BROKERS: kafka:9092
       PAYMENT_APPROVAL_LIMIT_CENTS: 1000000
@@ -163,6 +214,7 @@ services:
     environment:
       <<: *otel-env
       OTEL_SERVICE_NAME: inventory-service
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=inventory-service
       DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
       KAFKA_BROKERS: kafka:9092
     ports: ["127.0.0.1:8183:8080"]
@@ -184,3 +236,4 @@ services:
 volumes:
   pgdata:
   kafkadata:
+  promdata:

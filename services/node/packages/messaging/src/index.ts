@@ -3,6 +3,7 @@ export * from './support.js';
 export * from './envelope.js';
 export * from './retry-policy.js';
 export * from './tracing.js';
+export * from './metrics.js';
 export * from './db/pg.js';
 export * from './db/migrator.js';
 export * from './outbox/outbox.js';

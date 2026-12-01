@@ -1,5 +1,6 @@
 import type { Span } from '@opentelemetry/api';
 import type { Logger } from 'pino';
+import type { MessagingMetrics } from '../metrics.js';
 import type { RetryPolicy } from '../retry-policy.js';
 import { sleep, type Clock, type Sleeper } from '../support.js';
 import { markFailed, MessageTracing } from '../tracing.js';
@@ -10,6 +11,7 @@ export interface OutboxRelayOptions {
   batchSize?: number;
   pollIntervalMs?: number;
   tracing?: MessageTracing;
+  metrics?: MessagingMetrics;
 }
 
 /**
@@ -24,6 +26,7 @@ export class OutboxRelay {
   private readonly batchSize: number;
   private readonly pollIntervalMs: number;
   private readonly tracing: MessageTracing;
+  private readonly metrics: MessagingMetrics | undefined;
 
   constructor(
     private readonly store: OutboxStore,
@@ -37,6 +40,7 @@ export class OutboxRelay {
     this.batchSize = options.batchSize ?? 100;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
     this.tracing = options.tracing ?? new MessageTracing();
+    this.metrics = options.metrics;
   }
 
   /** Publishes one batch. Resolves to the number of messages delivered. */
@@ -62,8 +66,10 @@ export class OutboxRelay {
       for (const record of records) {
         const error = failures.get(record.id);
         const span = spans.get(record.id) as Span;
-        if (error === undefined) published.push(record.id);
-        else {
+        if (error === undefined) {
+          published.push(record.id);
+          this.metrics?.recordRelayed(record, 'published');
+        } else {
           markFailed(span, error);
           await this.scheduleRetry(session, record, error);
         }
@@ -105,11 +111,13 @@ export class OutboxRelay {
     const context = { messageId: record.id, messageType: record.type, topic: record.topic, attempts, error };
     if (!this.retryPolicy.canRetry(attempts)) {
       await session.markFailed(record.id, error, attempts, null);
+      this.metrics?.recordRelayed(record, 'failed');
       this.logger.fatal(context, 'Outbox message permanently failed; manual intervention required');
       return;
     }
     const delayMs = this.retryPolicy.delayMs(attempts);
     await session.markFailed(record.id, error, attempts, new Date(this.clock.now().getTime() + delayMs));
+    this.metrics?.recordRelayed(record, 'retry_scheduled');
     this.logger.warn({ ...context, retryInMs: delayMs }, 'Outbox publish failed; retry scheduled');
   }
 }

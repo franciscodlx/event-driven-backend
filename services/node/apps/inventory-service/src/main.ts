@@ -8,6 +8,7 @@ import {
   KafkaProducer,
   MessageConsumer,
   MessageFactory,
+  MessagingMetrics,
   messagingMigrationsDir,
   migrate,
   OutboxRelay,
@@ -46,6 +47,10 @@ async function main(): Promise<void> {
     logger,
   );
 
+  const metrics = new MessagingMetrics();
+  const outboxStore = new PgOutboxStore(pool, clock);
+  metrics.observeOutbox(outboxStore, logger); // this process runs the relay: it owns the backlog gauges
+
   const kafka = createKafka({ clientId: SERVICE, brokers: config.KAFKA_BROKERS, logger });
   const producer = new KafkaProducer(kafka);
   await producer.connect();
@@ -77,17 +82,18 @@ async function main(): Promise<void> {
       }),
       deadLetters: new ProducerDeadLetterQueue(producer, clock, consumerName),
       logger,
+      metrics,
     }),
     logger,
   );
 
   const relay = new OutboxRelay(
-    new PgOutboxStore(pool, clock),
+    outboxStore,
     producer,
     new RetryPolicy({ maxAttempts: config.OUTBOX_MAX_ATTEMPTS, initialDelayMs: 1_000, maxDelayMs: 60_000 }),
     clock,
     logger.child({ component: 'outbox-relay' }),
-    { pollIntervalMs: config.OUTBOX_POLL_INTERVAL_MS },
+    { pollIntervalMs: config.OUTBOX_POLL_INTERVAL_MS, metrics },
   );
 
   const http = buildHttpServer(pool);

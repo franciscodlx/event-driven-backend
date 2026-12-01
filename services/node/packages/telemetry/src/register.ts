@@ -15,13 +15,23 @@ register('@opentelemetry/instrumentation/hook.mjs', import.meta.url);
 
 const { NodeSDK } = await import('@opentelemetry/sdk-node');
 const { OTLPTraceExporter } = await import('@opentelemetry/exporter-trace-otlp-proto');
+const { OTLPMetricExporter } = await import('@opentelemetry/exporter-metrics-otlp-proto');
+const { PeriodicExportingMetricReader } = await import('@opentelemetry/sdk-metrics');
 const { HttpInstrumentation } = await import('@opentelemetry/instrumentation-http');
 const { PgInstrumentation } = await import('@opentelemetry/instrumentation-pg');
 
 const PROBES = new Set(['/health', '/ready']);
 
+// Metrics are pushed over OTLP like traces (the collector exposes them to Prometheus). Same knobs as
+// the PHP SDK: OTEL_METRICS_EXPORTER=none disables them, OTEL_METRIC_EXPORT_INTERVAL sets the period.
+const metricsEnabled = (process.env.OTEL_METRICS_EXPORTER ?? 'otlp') !== 'none';
+const exportIntervalMillis = Number(process.env.OTEL_METRIC_EXPORT_INTERVAL) || 60_000;
+
 const sdk = new NodeSDK({
   traceExporter: new OTLPTraceExporter(),
+  metricReaders: metricsEnabled
+    ? [new PeriodicExportingMetricReader({ exporter: new OTLPMetricExporter(), exportIntervalMillis })]
+    : [],
   instrumentations: [
     new HttpInstrumentation({
       // Liveness/readiness probes every few seconds are noise, not traffic.

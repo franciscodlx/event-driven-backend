@@ -8,6 +8,7 @@ use Messaging\Exception\MalformedMessage;
 use Messaging\Exception\NonRetryable;
 use Messaging\Inbox\Inbox;
 use Messaging\Message;
+use Messaging\Metrics\MessagingMetrics;
 use Messaging\RetryPolicy;
 use Messaging\Support\Sleeper;
 use Messaging\Support\TransactionManager;
@@ -26,6 +27,8 @@ use Throwable;
  * either processed or parked, which preserves per-aggregate ordering. They are bounded by the
  * retry policy so a poison message cannot stall the partition forever.
  *
+ * Every outcome is measured (`messaging.process.duration`, ADR-0007).
+ *
  * Processing runs inside a CONSUMER span that continues the producer's trace; it is the active span
  * while the handler runs, so messages the handler writes to the outbox join the same trace.
  */
@@ -41,15 +44,18 @@ final readonly class MessageConsumer
         private Sleeper $sleeper,
         private LoggerInterface $logger,
         private ?MessageTracing $tracing = null,
+        private ?MessagingMetrics $metrics = null,
     ) {}
 
     public function process(ConsumedMessage $raw): ProcessingOutcome
     {
+        $startedAt = hrtime(true);
         $span = ($this->tracing ?? MessageTracing::disabled())->startProcess($raw, $this->consumerName);
         $scope = $span->activate();
         try {
             $outcome = $this->processWithin($span, $raw);
             $span->setAttribute('edb.processing.outcome', $outcome->value);
+            $this->metrics?->recordProcessed($raw, $this->consumerName, $outcome, (hrtime(true) - $startedAt) / 1e9);
 
             return $outcome;
         } catch (Throwable $e) {
@@ -101,6 +107,7 @@ final readonly class MessageConsumer
                 }
 
                 $delayMs = $this->retryPolicy->delayMs($attempt);
+                $this->metrics?->recordRetry($raw, $this->consumerName);
                 $span->addEvent('retry', ['attempt' => $attempt, 'retryInMs' => $delayMs, 'error' => $e->getMessage()]);
                 $this->logger->warning('Message handling failed; retrying', $context + [
                     'attempt' => $attempt,

@@ -10,6 +10,8 @@ use Messaging\Consumer\HandlerMap;
 use Messaging\Support\Clock;
 use Messaging\Support\IdGenerator;
 use Messaging\Support\TransactionManager;
+use OpenTelemetry\API\Globals;
+use Ordering\Application\Monitoring\OrderingStats;
 use Ordering\Application\PlaceOrder\IdempotencyKeys;
 use Ordering\Application\PlaceOrder\PlaceOrderHandler;
 use Ordering\Application\Query\OrderQueries;
@@ -18,9 +20,12 @@ use Ordering\Application\SagaOutbox;
 use Ordering\Domain\OrderRepository;
 use Ordering\Domain\Saga\OrderSagaRepository;
 use Ordering\Infrastructure\Persistence\DatabaseIdempotencyKeys;
+use Ordering\Infrastructure\Persistence\DatabaseOrderingStats;
 use Ordering\Infrastructure\Persistence\DatabaseOrderQueries;
 use Ordering\Infrastructure\Persistence\DatabaseOrderRepository;
 use Ordering\Infrastructure\Persistence\DatabaseOrderSagaRepository;
+use Ordering\Infrastructure\Telemetry\OrderingMetrics;
+use Psr\Log\LoggerInterface;
 
 final class OrderingServiceProvider extends ServiceProvider
 {
@@ -30,6 +35,7 @@ final class OrderingServiceProvider extends ServiceProvider
         OrderSagaRepository::class => DatabaseOrderSagaRepository::class,
         IdempotencyKeys::class => DatabaseIdempotencyKeys::class,
         OrderQueries::class => DatabaseOrderQueries::class,
+        OrderingStats::class => DatabaseOrderingStats::class,
         SagaOutbox::class => SagaOutbox::class,
     ];
 
@@ -44,6 +50,13 @@ final class OrderingServiceProvider extends ServiceProvider
             $app->make(IdGenerator::class),
             $app->make(Clock::class),
             (int) config('ordering.saga.step_timeout_seconds'),
+        ));
+
+        $this->app->singleton(OrderingMetrics::class, fn (Application $app) => new OrderingMetrics(
+            Globals::meterProvider(),
+            $app->make(OrderingStats::class),
+            $app->make(Clock::class),
+            $app->make(LoggerInterface::class),
         ));
     }
 

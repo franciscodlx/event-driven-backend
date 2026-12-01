@@ -67,9 +67,17 @@ jobs:
       - name: Vitest
         run: pnpm test
 
+  alerts:
+    name: alert rules (promtool)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check and unit-test the Prometheus alert rules
+        run: make alerts-test
+
   e2e:
     name: end-to-end (Kafka + Postgres + all services)
-    needs: [order-service, node]
+    needs: [order-service, node, alerts]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
