@@ -1,0 +1,65 @@
+# SLOs (ADR-0011). Recording rules: error ratio per window; alerts: multi-window, multi-burn-rate
+# (Google SRE Workbook, ch. 5). Burn rate = error ratio / (1 - objective); 14.4 sustained for 1 h spends
+# 2 % of a 30-day budget, 6 for 6 h spends 5 %. Tests: slos.test.yml (make alerts-test).
+# Prometheus 3 normalises histogram `le` labels to floats: the 10 s bucket is le="10.0".
+groups:
+  - name: slo-order-api-availability
+    rules:
+      - record: slo:order_api_availability:error_ratio_rate5m
+        expr: (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST", code=~"5.."}[5m]))) / (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST"}[5m])))
+      - record: slo:order_api_availability:error_ratio_rate30m
+        expr: (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST", code=~"5.."}[30m]))) / (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST"}[30m])))
+      - record: slo:order_api_availability:error_ratio_rate1h
+        expr: (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST", code=~"5.."}[1h]))) / (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST"}[1h])))
+      - record: slo:order_api_availability:error_ratio_rate6h
+        expr: (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST", code=~"5.."}[6h]))) / (sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST"}[6h])))
+      - record: slo:order_api_availability:objective
+        expr: vector(0.999)
+      - alert: OrderApiErrorBudgetBurn
+        expr: |
+          slo:order_api_availability:error_ratio_rate1h > (14.4 * 0.001)
+            and slo:order_api_availability:error_ratio_rate5m > (14.4 * 0.001)
+        labels: { severity: critical, slo: order_api_availability, window: 1h }
+        annotations:
+          summary: "SLO order_api_availability: se está gastando el presupuesto de error 14.4× más rápido de lo sostenible (1h)"
+          description: "Objetivo: 99,9 % de los POST /api/orders sin error 5xx. {{ $value | humanizePercentage }} de peticiones POST /api/orders con error 5xx en la última 1h; a este ritmo se consume el 2 % del presupuesto mensual en 1h."
+          runbook: docs/runbooks.md#orderapierrorbudgetburn
+      - alert: OrderApiErrorBudgetBurn
+        expr: |
+          slo:order_api_availability:error_ratio_rate6h > (6 * 0.001)
+            and slo:order_api_availability:error_ratio_rate30m > (6 * 0.001)
+        labels: { severity: warning, slo: order_api_availability, window: 6h }
+        annotations:
+          summary: "SLO order_api_availability: se está gastando el presupuesto de error 6× más rápido de lo sostenible (6h)"
+          description: "Objetivo: 99,9 % de los POST /api/orders sin error 5xx. {{ $value | humanizePercentage }} de peticiones POST /api/orders con error 5xx en la última 6h; a este ritmo se consume el 5 % del presupuesto mensual en 6h."
+          runbook: docs/runbooks.md#orderapierrorbudgetburn
+  - name: slo-saga-latency
+    rules:
+      - record: slo:saga_latency:error_ratio_rate5m
+        expr: ((sum(rate(edb_saga_duration_seconds_count[5m])) - sum(rate(edb_saga_duration_seconds_bucket{le="10.0"}[5m])))) / (sum(rate(edb_saga_duration_seconds_count[5m])))
+      - record: slo:saga_latency:error_ratio_rate30m
+        expr: ((sum(rate(edb_saga_duration_seconds_count[30m])) - sum(rate(edb_saga_duration_seconds_bucket{le="10.0"}[30m])))) / (sum(rate(edb_saga_duration_seconds_count[30m])))
+      - record: slo:saga_latency:error_ratio_rate1h
+        expr: ((sum(rate(edb_saga_duration_seconds_count[1h])) - sum(rate(edb_saga_duration_seconds_bucket{le="10.0"}[1h])))) / (sum(rate(edb_saga_duration_seconds_count[1h])))
+      - record: slo:saga_latency:error_ratio_rate6h
+        expr: ((sum(rate(edb_saga_duration_seconds_count[6h])) - sum(rate(edb_saga_duration_seconds_bucket{le="10.0"}[6h])))) / (sum(rate(edb_saga_duration_seconds_count[6h])))
+      - record: slo:saga_latency:objective
+        expr: vector(0.99)
+      - alert: SagaLatencyErrorBudgetBurn
+        expr: |
+          slo:saga_latency:error_ratio_rate1h > (14.4 * 0.01)
+            and slo:saga_latency:error_ratio_rate5m > (14.4 * 0.01)
+        labels: { severity: critical, slo: saga_latency, window: 1h }
+        annotations:
+          summary: "SLO saga_latency: se está gastando el presupuesto de error 14.4× más rápido de lo sostenible (1h)"
+          description: "Objetivo: 99 % de los pedidos llegan a su estado final en menos de 10 s. {{ $value | humanizePercentage }} de pedidos que tardan más de 10 s en llegar a su estado final en la última 1h; a este ritmo se consume el 2 % del presupuesto mensual en 1h."
+          runbook: docs/runbooks.md#sagalatencyerrorbudgetburn
+      - alert: SagaLatencyErrorBudgetBurn
+        expr: |
+          slo:saga_latency:error_ratio_rate6h > (6 * 0.01)
+            and slo:saga_latency:error_ratio_rate30m > (6 * 0.01)
+        labels: { severity: warning, slo: saga_latency, window: 6h }
+        annotations:
+          summary: "SLO saga_latency: se está gastando el presupuesto de error 6× más rápido de lo sostenible (6h)"
+          description: "Objetivo: 99 % de los pedidos llegan a su estado final en menos de 10 s. {{ $value | humanizePercentage }} de pedidos que tardan más de 10 s en llegar a su estado final en la última 6h; a este ritmo se consume el 5 % del presupuesto mensual en 6h."
+          runbook: docs/runbooks.md#sagalatencyerrorbudgetburn

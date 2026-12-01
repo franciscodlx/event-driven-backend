@@ -25,6 +25,7 @@ final readonly class OrderSagaCoordinator
         private SagaOutbox $outbox,
         private Clock $clock,
         private LoggerInterface $logger,
+        private SagaOutcomes $outcomes,
     ) {}
 
     public function react(OrderId $orderId, SagaSignal $signal, ?Message $causedBy = null): bool
@@ -32,6 +33,7 @@ final readonly class OrderSagaCoordinator
         $saga = $this->sagas->getForUpdate($orderId);
         $order = $this->orders->get($orderId);
         $from = $saga->state();
+        $wasSettled = $order->status()->isFinal();
 
         if (! $saga->handle($signal, $order, $this->clock->now())) {
             $this->logger->info('Saga ignored signal in its current state', [
@@ -46,6 +48,14 @@ final readonly class OrderSagaCoordinator
         $this->sagas->save($saga);
         $this->orders->save($order);
         $this->outbox->store($saga->pullCommands(), $order->pullEvents(), $causedBy);
+
+        if (! $wasSettled && $order->status()->isFinal()) {
+            $now = $this->clock->now();
+            $this->outcomes->orderSettled(
+                $order->status(),
+                (float) $now->format('U.u') - (float) $order->placedAt->format('U.u'),
+            );
+        }
 
         $this->logger->info('Saga advanced', [
             'orderId' => $orderId->value,

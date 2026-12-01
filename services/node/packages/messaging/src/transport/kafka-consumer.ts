@@ -11,8 +11,8 @@ export const decodeHeaders = (headers: IHeaders | undefined): Record<string, str
   );
 
 /**
- * Feeds a MessageConsumer from a consumer group with manual commits (at-least-once): the offset
- * is committed only after the message was processed, deduplicated or parked.
+ * Feeds a MessageConsumer from a consumer group (at-least-once): an offset is committed only after its
+ * message was processed, deduplicated or parked — in the background, batched (see `run`).
  */
 export class KafkaConsumerRunner {
   private readonly consumer: Consumer;
@@ -29,6 +29,13 @@ export class KafkaConsumerRunner {
        * limit on handler duration.
        */
       sessionTimeoutMs?: number;
+      /**
+       * Partitions processed in parallel. Each partition stays sequential, so per-key (per-order)
+       * ordering holds; default 3 = partitions per topic (ADR-0011).
+       */
+      partitionsConsumedConcurrently?: number;
+      /** Offsets of processed messages are committed at most this often (or every 100 messages). */
+      commitIntervalMs?: number;
     },
     private readonly pipeline: MessageConsumer,
     private readonly logger: Logger,
@@ -53,7 +60,13 @@ export class KafkaConsumerRunner {
     await consumer.connect();
     await consumer.subscribe({ topics: this.options.topics, fromBeginning: true });
     await consumer.run({
-      autoCommit: false,
+      // At-least-once still: KafkaJS only commits offsets of messages whose handler resolved. Committing
+      // in the background instead of once per message removes a network round trip from every message;
+      // after a crash, the few re-delivered messages are dropped by the inbox (ADR-0003, ADR-0011).
+      autoCommit: true,
+      autoCommitInterval: this.options.commitIntervalMs ?? 1_000,
+      autoCommitThreshold: 100,
+      partitionsConsumedConcurrently: this.options.partitionsConsumedConcurrently ?? 3,
       eachMessage: async ({ topic, partition, message, heartbeat }) => {
         await this.pipeline.process(
           {
@@ -66,7 +79,6 @@ export class KafkaConsumerRunner {
           },
           heartbeat,
         );
-        await consumer.commitOffsets([{ topic, partition, offset: (BigInt(message.offset) + 1n).toString() }]);
       },
     });
     this.logger.info({ groupId: this.options.groupId, topics: this.options.topics }, 'Kafka consumer started');

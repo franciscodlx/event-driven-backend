@@ -80,6 +80,10 @@ final readonly class KafkaConsumerLoop
             headers: array_map('strval', $record->headers ?? []),
         ));
 
-        $kafka->commit($record);
+        // Commits the consumed position of every assigned partition, asynchronously. This loop handles one
+        // message at a time, so everything consumed is already processed: still at-least-once. If the
+        // process dies before the commit lands, messages are redelivered and the inbox drops them
+        // (ADR-0003, ADR-0011). A synchronous commit per message capped throughput.
+        $kafka->commitAsync();
     }
 }

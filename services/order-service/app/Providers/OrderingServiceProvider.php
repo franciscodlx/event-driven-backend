@@ -15,6 +15,7 @@ use Ordering\Application\Monitoring\OrderingStats;
 use Ordering\Application\PlaceOrder\IdempotencyKeys;
 use Ordering\Application\PlaceOrder\PlaceOrderHandler;
 use Ordering\Application\Query\OrderQueries;
+use Ordering\Application\Saga\SagaOutcomes;
 use Ordering\Application\Saga\SagaReplyHandler;
 use Ordering\Application\SagaOutbox;
 use Ordering\Domain\OrderRepository;
@@ -24,6 +25,7 @@ use Ordering\Infrastructure\Persistence\DatabaseOrderingStats;
 use Ordering\Infrastructure\Persistence\DatabaseOrderQueries;
 use Ordering\Infrastructure\Persistence\DatabaseOrderRepository;
 use Ordering\Infrastructure\Persistence\DatabaseOrderSagaRepository;
+use Ordering\Infrastructure\Telemetry\MetricsSagaOutcomes;
 use Ordering\Infrastructure\Telemetry\OrderingMetrics;
 use Psr\Log\LoggerInterface;
 
@@ -50,6 +52,11 @@ final class OrderingServiceProvider extends ServiceProvider
             $app->make(IdGenerator::class),
             $app->make(Clock::class),
             (int) config('ordering.saga.step_timeout_seconds'),
+        ));
+
+        $this->app->singleton(SagaOutcomes::class, fn (Application $app) => new MetricsSagaOutcomes(
+            Globals::meterProvider(),
+            $app->make('db')->connection(),
         ));
 
         $this->app->singleton(OrderingMetrics::class, fn (Application $app) => new OrderingMetrics(

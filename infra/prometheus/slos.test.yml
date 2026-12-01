@@ -1,0 +1,74 @@
+# promtool test rules slos.test.yml   (make alerts-test)
+rule_files: [slos.yml]
+evaluation_interval: 1m
+
+tests:
+  - name: saga latency — 20 % of orders take longer than 10 s (fast and slow burn)
+    interval: 1m
+    input_series:
+      - series: 'edb_saga_duration_seconds_count{job="order-service", instance="order-consumer-1", edb_order_status="CONFIRMED"}'
+        values: '0+60x70'
+      - series: 'edb_saga_duration_seconds_bucket{job="order-service", instance="order-consumer-1", edb_order_status="CONFIRMED", le="10.0"}'
+        values: '0+48x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SagaLatencyErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: saga_latency, window: 1h }
+            exp_annotations:
+              summary: "SLO saga_latency: se está gastando el presupuesto de error 14.4× más rápido de lo sostenible (1h)"
+              description: "Objetivo: 99 % de los pedidos llegan a su estado final en menos de 10 s. 20% de pedidos que tardan más de 10 s en llegar a su estado final en la última 1h; a este ritmo se consume el 2 % del presupuesto mensual en 1h."
+              runbook: docs/runbooks.md#sagalatencyerrorbudgetburn
+          - exp_labels: { severity: warning, slo: saga_latency, window: 6h }
+            exp_annotations:
+              summary: "SLO saga_latency: se está gastando el presupuesto de error 6× más rápido de lo sostenible (6h)"
+              description: "Objetivo: 99 % de los pedidos llegan a su estado final en menos de 10 s. 20% de pedidos que tardan más de 10 s en llegar a su estado final en la última 6h; a este ritmo se consume el 5 % del presupuesto mensual en 6h."
+              runbook: docs/runbooks.md#sagalatencyerrorbudgetburn
+
+  - name: saga latency — 0.5 % slow is within the 99 % objective
+    interval: 1m
+    input_series:
+      - series: 'edb_saga_duration_seconds_count{job="order-service", edb_order_status="CONFIRMED"}'
+        values: '0+200x70'
+      - series: 'edb_saga_duration_seconds_bucket{job="order-service", edb_order_status="CONFIRMED", le="10.0"}'
+        values: '0+199x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SagaLatencyErrorBudgetBurn
+        exp_alerts: []
+
+  - name: order API — 2 % of POSTs fail with 5xx
+    interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="202"}'
+        values: '0+100x70'
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="503"}'
+        values: '0+2x70'
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="GET", code="500"}'
+        values: '0+50x70'      # GETs are not part of this SLO
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: OrderApiErrorBudgetBurn
+        exp_alerts:
+          - exp_labels: { severity: critical, slo: order_api_availability, window: 1h }
+            exp_annotations:
+              summary: "SLO order_api_availability: se está gastando el presupuesto de error 14.4× más rápido de lo sostenible (1h)"
+              description: "Objetivo: 99,9 % de los POST /api/orders sin error 5xx. 1.961% de peticiones POST /api/orders con error 5xx en la última 1h; a este ritmo se consume el 2 % del presupuesto mensual en 1h."
+              runbook: docs/runbooks.md#orderapierrorbudgetburn
+          - exp_labels: { severity: warning, slo: order_api_availability, window: 6h }
+            exp_annotations:
+              summary: "SLO order_api_availability: se está gastando el presupuesto de error 6× más rápido de lo sostenible (6h)"
+              description: "Objetivo: 99,9 % de los POST /api/orders sin error 5xx. 1.961% de peticiones POST /api/orders con error 5xx en la última 6h; a este ritmo se consume el 5 % del presupuesto mensual en 6h."
+              runbook: docs/runbooks.md#orderapierrorbudgetburn
+
+  - name: order API — a 5-minute spike of 10 % errors after 6 h of healthy traffic neither pages nor tickets
+    interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="202"}'
+        values: '0+100x400'
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="500"}'
+        values: '0x390 0+10x5 50x5'
+    alert_rule_test:
+      - eval_time: 6h35m
+        alertname: OrderApiErrorBudgetBurn
+        exp_alerts: []

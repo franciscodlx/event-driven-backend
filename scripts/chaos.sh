@@ -28,6 +28,7 @@ log() { printf '\033[2m[t+%3ss]\033[0m %s\n' "$((SECONDS - t0))" "$*"; }
 project=$(docker compose ps --format '{{.Project}}' | head -1)
 
 curl -fsS -X PUT "$PAYMENTS/simulator/outage" -H 'Content-Type: application/json' -d '{"enabled":false}' >/dev/null
+./scripts/restock.sh 2000 >/dev/null   # fixture: the test measures faults, not an empty warehouse
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 results=$(mktemp)
 

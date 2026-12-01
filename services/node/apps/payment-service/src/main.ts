@@ -85,6 +85,8 @@ async function main(): Promise<void> {
       topics: [Topics.paymentCommands],
       onCrash: () => process.exit(1),
       sessionTimeoutMs: config.KAFKA_SESSION_TIMEOUT_MS,
+      partitionsConsumedConcurrently: config.KAFKA_PARTITIONS_CONCURRENCY,
+      commitIntervalMs: config.KAFKA_COMMIT_INTERVAL_MS,
     },
     new MessageConsumer({
       consumerName,

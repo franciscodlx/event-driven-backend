@@ -9,6 +9,9 @@ receivers:
       grpc: { endpoint: 0.0.0.0:4317 }
 
 processors:
+  # Consistent by trace id, so a sampled trace keeps all its spans across the 3 services.
+  probabilistic_sampler:
+    sampling_percentage: ${env:TRACE_SAMPLING_PERCENT}
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -39,7 +42,7 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, probabilistic_sampler, batch]
       exporters: [otlp/jaeger]
     metrics:
       receivers: [otlp]

@@ -103,7 +103,7 @@ jobs:
         run: docker compose down -v
 
   chaos:
-    name: chaos test (faults under load + consistency audit)
+    name: chaos + load tests (faults, SLOs, consistency audit)
     # ~3 min and heavy on the runner: on demand only.
     if: github.event_name == 'workflow_dispatch'
     needs: [e2e]
@@ -123,6 +123,8 @@ jobs:
           done
       - name: Chaos test
         run: ./scripts/chaos.sh
+      - name: Load test (SLOs + consistency audit)
+        run: RATE=50 DURATION=1m ./scripts/load.sh
       - name: Service logs
         if: failure()
         run: docker compose logs --no-color --tail=300

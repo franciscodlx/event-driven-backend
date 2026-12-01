@@ -192,12 +192,19 @@ services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.138.0
     command: ["--config=/etc/otelcol/config.yaml"]
+    environment:
+      # Sampling of traces at the collector: 100 % in dev (every e2e trace is checked). In production
+      # lower it (e.g. 10) — storing ~25 spans per order is not free at hundreds of orders/s (ADR-0011).
+      TRACE_SAMPLING_PERCENT: ${TRACE_SAMPLING_PERCENT:-100}
     volumes: [./infra/otel-collector/config.yaml:/etc/otelcol/config.yaml:ro]
     depends_on: [jaeger]
     # OTLP (4317/4318) and /metrics (8888/8889) stay on the internal network.
 
   jaeger:
     image: jaegertracing/jaeger:2.12.0
+    # In-memory store, bounded: unbounded it is OOM-killed under load (ADR-0011).
+    command: ["--set=extensions.jaeger_storage.backends.some_storage.memory.max_traces=20000"]
+    restart: unless-stopped
     ports: ["127.0.0.1:8186:16686"]   # UI
 
   prometheus:
@@ -210,7 +217,19 @@ services:
       - ./infra/prometheus:/etc/prometheus:ro
       - promdata:/prometheus
     ports: ["127.0.0.1:8188:9090"]
-    depends_on: [otel-collector, kafka-exporter]
+    depends_on: [otel-collector, kafka-exporter, alertmanager]
+
+  alertmanager:
+    image: prom/alertmanager:v0.28.1
+    command: ["--config.file=/etc/alertmanager/alertmanager.yml", "--storage.path=/alertmanager"]
+    volumes: [./infra/alertmanager:/etc/alertmanager:ro]
+    ports: ["127.0.0.1:8189:9093"]
+    depends_on: [alert-sink]
+
+  # Stand-in for PagerDuty/Slack: logs every notification it receives (`make notifications`).
+  alert-sink:
+    image: mendhak/http-https-echo:36
+    environment: { HTTP_PORT: 8080, LOG_IGNORE_PATH: /health, LOG_WITHOUT_NEWLINE: "true" }
 
   kafka-exporter:
     image: danielqsj/kafka-exporter:v1.9.0
@@ -274,6 +293,12 @@ services:
 
   order-api:
     <<: *order-service
+    environment:
+      <<: *order-env
+      # Spans are exported after the response is sent, but the PHP thread stays busy until the export ends;
+      # with the collector down, 10 s timeouts × retries exhaust the thread pool and the API queues.
+      # Telemetry must never cost the SLO: bound it (ADR-0011, measured in docs/capacity.md).
+      OTEL_EXPORTER_OTLP_TIMEOUT: "500"
     ports: ["127.0.0.1:8181:8080"]
 
   order-relay:
@@ -282,14 +307,16 @@ services:
       <<: *order-env
       OTEL_METRICS_EXPORTER: otlp
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=order-relay,edb.process=outbox-relay
+      # Bigger batches amortise the per-batch query + broker round trip (measured in docs/capacity.md).
+      OUTBOX_BATCH_SIZE: ${OUTBOX_BATCH_SIZE:-500}
     command: ["php", "artisan", "outbox:relay"]
     healthcheck: { disable: true }
 
-  # Two members of the "order-service" consumer group: Kafka splits the partitions between them and
+  # Three members of the "order-service" consumer group: Kafka splits the partitions between them and
   # moves them to the survivor when one dies (ADR-0009). Each replica reports metrics as its own instance.
   order-consumer:
     <<: *order-service
-    deploy: { replicas: 2 }
+    deploy: { replicas: 3 }   # one per partition: more members would sit idle
     environment:
       <<: *order-env
       OTEL_METRICS_EXPORTER: otlp
@@ -302,6 +329,10 @@ services:
   # Enforces saga step timeouts: a long-running loop, independent of wall-clock minutes (ADR-0009).
   order-saga-expirer:
     <<: *order-service
+    environment:
+      <<: *order-env
+      OTEL_METRICS_EXPORTER: otlp   # timeouts settle orders too: it reports edb.saga.duration
+      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=order-saga-expirer,edb.process=saga-expirer
     command: ["php", "artisan", "saga:expire", "--watch"]
     healthcheck: { disable: true }
 

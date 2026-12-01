@@ -32,6 +32,12 @@ logs: ## Logs en vivo de los servicios de negocio
 e2e: ## Ejecuta los escenarios end-to-end contra el stack levantado
 	./scripts/e2e.sh
 
+restock: ## Fixture de pruebas: repone stock disponible  make restock [UNITS=5000]
+	@./scripts/restock.sh $(or $(UNITS),5000)
+
+load: ## Prueba de carga k6 + SLIs + auditoría:  make load [RATE=20] [DURATION=2m]
+	RATE=$(or $(RATE),20) DURATION=$(or $(DURATION),2m) ./scripts/load.sh
+
 chaos: ## Prueba de caos bajo carga + auditoría de consistencia (stack levantado, ~3 min)
 	./scripts/chaos.sh
 
@@ -45,9 +51,11 @@ test-node: ## Tests de Node (Vitest)
 
 alerts-test: ## Valida y prueba las reglas de alerta con promtool (no necesita el stack)
 	docker run --rm --entrypoint promtool -v "$(CURDIR)/infra/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
-	  prom/prometheus:v3.7.3 check rules alerts.yml
+	  prom/prometheus:v3.7.3 check rules alerts.yml slos.yml
 	docker run --rm --entrypoint promtool -v "$(CURDIR)/infra/prometheus:/etc/prometheus:ro" -w /etc/prometheus \
-	  prom/prometheus:v3.7.3 test rules alerts.test.yml
+	  prom/prometheus:v3.7.3 test rules alerts.test.yml slos.test.yml
+	docker run --rm --entrypoint amtool -v "$(CURDIR)/infra/alertmanager:/etc/alertmanager:ro" \
+	  prom/alertmanager:v0.28.1 check-config /etc/alertmanager/alertmanager.yml
 
 alerts: ## Alertas activas (pending/firing) según Prometheus
 	@curl -fsS http://localhost:8188/api/v1/alerts | jq -r '.data.alerts[] | "\(.state)\t\(.labels.alertname)\t\(.labels.job // .labels.topic // "")\t\(.annotations.summary)"' | column -t -s $$'\t' || true
@@ -62,6 +70,16 @@ inject: ## Sólo dev: publica un sobre crudo:  make inject TOPIC=payment.command
 	  printf '%s\t%s\t%s\n' "$$headers" "$$key" "$$line" | $(COMPOSE) exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
 	    --bootstrap-server localhost:9092 --producer.config /etc/kafka/secrets/admin.properties --topic $(TOPIC) --property parse.key=true --property parse.headers=true && \
 	  echo "publicado $$(jq -r '"\(.type) v\(.version) key=\(.aggregateId)"' "$(FILE)") en $(TOPIC)"
+
+notify-test: ## Envía una alerta sintética a Alertmanager:  make notify-test [SEVERITY=critical|warning]
+	@curl -fsS -XPOST http://localhost:8189/api/v2/alerts -H 'Content-Type: application/json' \
+	  -d '[{"labels":{"alertname":"NotificationPipelineTest","severity":"$(or $(SEVERITY),critical)","job":"demo"},"annotations":{"summary":"Prueba de la cadena de notificación"}}]' \
+	  && echo "enviada; en ~10 s: make notifications"
+
+notifications: ## Notificaciones que Alertmanager envió (receptor pager/ticket, estado, alerta)
+	@$(COMPOSE) logs --no-log-prefix alert-sink 2>/dev/null | jq -Rr 'fromjson? | select(.json != null) \
+	  | .path as $$r | .json.alerts[] | "\($$r | ltrimstr("/"))\t\(.status)\t\(.labels.alertname)\t\(.labels.severity)\t\(.annotations.summary)"' \
+	  | column -t -s $$'\t' || true
 
 lint: ## Pint + PHPStan (nivel 8) + ESLint + tsc
 	cd $(ORDER) && vendor/bin/pint --test && vendor/bin/phpstan analyse --no-progress --memory-limit=1G
@@ -96,4 +114,4 @@ outbox: ## Estado del outbox de cada servicio
 	@$(COMPOSE) exec -T postgres psql -U payments -d payments -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 	@$(COMPOSE) exec -T postgres psql -U inventory -d inventory -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 
-.PHONY: help secrets up down reset ps logs e2e chaos test test-php test-node alerts-test alerts contracts inject lint install dlq dlq-list dlq-replay audit outage outbox
+.PHONY: help secrets up down reset ps logs e2e restock load chaos test test-php test-node alerts-test alerts notify-test notifications contracts inject lint install dlq dlq-list dlq-replay audit outage outbox

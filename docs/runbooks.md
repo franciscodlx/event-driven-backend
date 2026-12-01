@@ -93,3 +93,21 @@ No es una alerta, pero es el procedimiento que pide ADR-0010.
 - **CA / certificado de brokers**: borrar el volumen `kafka-secrets` (y `kafka-ca`) y `docker compose up -d`; todos los
   clientes reciben la nueva CA al recrearse.
 - Tras cualquier rotación: `make e2e` (el escenario 12 verifica que las credenciales viejas o ajenas no entran).
+
+## OrderApiErrorBudgetBurn
+**Qué significa:** el SLO "99,9 % de los `POST /api/orders` sin 5xx" está consumiendo su presupuesto de error demasiado
+rápido. `critical` = 14,4× en 1 h (y 5 min): al ritmo actual se agota el mes en ~2 días → aviso a guardia.
+`warning` = 6× en 6 h (y 30 min) → ticket.
+**Diagnóstico:** panel "SLOs" del dashboard · `docker compose logs order-api` (excepciones) · ¿Postgres de pedidos
+responde? (`make outbox`) · las trazas `POST /api/orders` con error en Jaeger.
+**Mitigación:** revertir el último despliegue del API o restaurar la base. El outbox desacopla Kafka: un Kafka caído
+**no** produce 5xx en el API (se acumula en el outbox), así que un 5xx casi siempre es el API o su base.
+
+## SagaLatencyErrorBudgetBurn
+**Qué significa:** el SLO "99 % de los pedidos llegan a su estado final en menos de 10 s" se está quemando. El cliente
+ve pedidos en `PENDING` demasiado tiempo; si el retraso supera el timeout de paso (15 s) además se **cancelan**
+pedidos sanos (y sus compensaciones añaden más carga: ver `docs/capacity.md`).
+**Diagnóstico:** panel "Lag por consumer group" → qué servicio va atrasado · `ConsumerLagHigh` · panel de latencia de
+procesamiento y reintentos · `OutboxRelayStalled`.
+**Mitigación:** escalar el consumidor atrasado (hasta el número de particiones), resolver la dependencia lenta, o
+reducir la entrada (rate limit en el API) mientras se drena. Después, `make audit` para confirmar consistencia.

@@ -1,0 +1,5 @@
+# Prometheus metrics of the HTTP server (Caddy + FrankenPHP) on an internal-only port. Only `/metrics`
+# is served here; Caddy's admin API stays bound to localhost (ADR-0011).
+:9180 {
+	metrics /metrics
+}

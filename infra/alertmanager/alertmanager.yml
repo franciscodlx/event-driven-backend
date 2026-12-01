@@ -1,0 +1,36 @@
+# Alert routing (ADR-0011). Locally both receivers are a webhook sink (`make notifications`); in
+# production they would be PagerDuty/Opsgenie (pager) and Slack/Jira (ticket).
+route:
+  receiver: ticket
+  group_by: [alertname, job, slo]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    # Pages wake someone up: SLO fast burns and anything that loses or blocks work.
+    - matchers: [severity="critical"]
+      receiver: pager
+      group_wait: 5s
+      repeat_interval: 1h
+
+receivers:
+  - name: pager
+    webhook_configs:
+      - url: http://alert-sink:8080/pager
+        send_resolved: true
+  - name: ticket
+    webhook_configs:
+      - url: http://alert-sink:8080/ticket
+        send_resolved: true
+
+# Notify the cause, not every symptom it produces.
+inhibit_rules:
+  - source_matchers: [alertname="KafkaBrokerDown"]
+    target_matchers: [alertname=~"KafkaUnderReplicatedPartitions|ConsumerLagHigh"]
+  - source_matchers: [alertname="ServiceMetricsMissing"]
+    target_matchers: [alertname=~"OutboxRelayStalled|OutboxMessagesFailed"]
+    equal: [job]
+  # A page about a burning SLO makes its slow-burn ticket redundant.
+  - source_matchers: [severity="critical", alertname=~".+ErrorBudgetBurn"]
+    target_matchers: [severity="warning", alertname=~".+ErrorBudgetBurn"]
+    equal: [slo]

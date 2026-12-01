@@ -21,6 +21,7 @@ Los secretos (contraseñas de Postgres y de Kafka, `APP_KEY`) **no están en el 
 make up        # genera secretos en .env si faltan, construye y levanta todo (≈2 min la primera vez)
 make e2e       # 12 escenarios end-to-end contra el stack real
 make chaos     # carga + caídas (pago, broker, consumer, Postgres, relay) + auditoría de consistencia
+make load      # k6 a ritmo constante + SLIs + auditoría (RATE=300 DURATION=2m: capacidad medida, docs/capacity.md)
 make down      # o `make reset` para borrar volúmenes
 ```
 
@@ -34,7 +35,8 @@ Ejemplos listos para usar (payloads, colección `.http` y demos guiadas por iter
 | http://localhost:8190 | Kafka UI (tópicos, DLQ, lag) |
 | http://localhost:8186 | Jaeger (trazas distribuidas) |
 | http://localhost:8187 | Grafana — dashboard *Event-driven backend* (sin login) |
-| http://localhost:8188/alerts | Prometheus — alertas |
+| http://localhost:8188/alerts | Prometheus — alertas y SLOs |
+| http://localhost:8189 | Alertmanager — notificaciones (`make notifications`) |
 
 ### Probarlo a mano
 
@@ -80,10 +82,12 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | Versionado (upcasters) | `src/Messaging/Versioning` | `packages/messaging/src/upcasters.ts` |
 | Alta disponibilidad + caos | `order-consumer` ×2, `session.timeout.ms` acotado | `scripts/chaos.sh`, `apps/ops-cli/src/audit` |
 | Seguridad (TLS, SASL, ACLs, secretos) | `KafkaConfig::saslSsl` | `kafkaSecurity()`, `infra/kafka/*.sh`, `scripts/generate-secrets.sh` |
+| SLOs + burn rate + Alertmanager | `MetricsSagaOutcomes` (`edb.saga.duration`), métricas HTTP de Caddy | `infra/prometheus/slos.yml`, `infra/alertmanager/` |
+| Prueba de carga | — | `load/orders.js` (k6), `scripts/load.sh` |
 | Alertas + runbooks | `infra/prometheus/alerts.yml` (+ tests), [`docs/runbooks.md`](docs/runbooks.md) | ← compartidas |
 
 Diseño y decisiones: [`docs/architecture.md`](docs/architecture.md) · ADRs en [`docs/adr/`](docs/adr) ·
-runbooks en [`docs/runbooks.md`](docs/runbooks.md) ·
+runbooks en [`docs/runbooks.md`](docs/runbooks.md) · capacidad en [`docs/capacity.md`](docs/capacity.md) ·
 contrato en [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 
 ## Estructura
@@ -113,10 +117,10 @@ services/node/             monorepo pnpm
 ## Calidad
 
 ```bash
-make test         # PHPUnit (59) + Vitest (61)
+make test         # PHPUnit (61) + Vitest (61)
 make contracts    # sólo contract tests (productor/consumidor contra contracts/schemas)
 make lint         # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
-make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no necesita el stack)
+make alerts-test  # promtool (12 alertas + SLOs) y amtool (Alertmanager); no necesita el stack
 ```
 
 - Dominio puro sin framework (saga, agregados) → tests unitarios sin IO.
@@ -144,6 +148,9 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no n
 | `make secrets` | genera/completa `.env` con secretos aleatorios (no sobrescribe los existentes) |
 | `make audit [SINCE=1h]` | verifica que pedidos, pagos y stock cuadren entre los 3 servicios (exit 1 si no) |
 | `make chaos` | prueba de caos completa (~2 min) |
+| `make load RATE=… DURATION=…` | prueba de carga con SLIs; falla si se incumple un SLO |
+| `make notifications` · `make notify-test` | notificaciones enviadas por Alertmanager · enviar una alerta sintética |
+| `make restock` | fixture: repone stock disponible (pruebas) |
 | `make alerts` | alertas pending/firing (también en Grafana y http://localhost:8188/alerts) |
 | `OTEL_SDK_DISABLED=true make up` | apagar trazas y métricas |
 | `make outbox` | estado del outbox de cada servicio |
@@ -159,7 +166,8 @@ Todos manejan `SIGTERM` para apagado ordenado. Los servicios Node corren consume
 - Brokers en hosts/zonas distintas; SCRAM u OAuth en lugar de PLAIN; certificados de una PKI real; secretos desde un
   gestor (Vault, Secrets Manager) en lugar de `.env`; autenticación en Grafana/Prometheus/Jaeger.
 - CDC (Debezium) en lugar de polling si el volumen lo exige.
-- Alertmanager (o Grafana Alerting) para enrutar las alertas por `severity` a guardia/Slack; retención y HA de
-  Prometheus (o un backend remoto vía el collector).
+- Receptores reales en Alertmanager (PagerDuty/Opsgenie para `pager`, Slack/Jira para `ticket`); retención y HA
+  de Prometheus (o un backend remoto vía el collector); muestreo de trazas (`TRACE_SAMPLING_PERCENT`).
+- Control de admisión en el API y FrankenPHP en modo worker antes de pasar de ~300 pedidos/s (`docs/capacity.md`).
 - Deshabilitar `SIMULATOR_CONTROLS` (y el gateway simulado) fuera de desarrollo.
 - Registry de esquemas (o generar zod/validadores PHP desde `contracts/schemas`) si el número de consumidores crece.

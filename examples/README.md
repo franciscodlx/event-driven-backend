@@ -14,6 +14,7 @@ Con el stack levantado (`make up`). Cada iteración deja sus ejemplos aquí.
 | `../contracts/examples/*.json` | **Iteración 4** — sobre canónico de cada mensaje y versión (los usan los contract tests) |
 | `iteration-5-resilience.sh` | **Iteración 5** — Kafka de 3 nodos y 2 consumers; caída de un broker y de un consumer en vivo; auditoría de consistencia |
 | `iteration-6-security.sh` | **Iteración 6** — secretos en `.env`; certificado TLS del broker; rechazo de clientes anónimos, contraseñas falsas y accesos fuera de ACL |
+| `iteration-7-slos.sh` | **Iteración 7** — estado de los SLOs; carga con SLIs y auditoría; reinicio del collector sin impacto; notificación de Alertmanager |
 | `promql.md` | **Iteración 3** — catálogo de consultas PromQL (throughput, p95, DLQ, outbox, lag, negocio) |
 
 Con `curl`:

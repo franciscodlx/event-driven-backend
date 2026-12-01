@@ -67,6 +67,7 @@ Cliente        order-service                Kafka              inventory        
 | Sin pérdida ante mensajes venenosos | DLQ con bytes originales; si la DLQ falla, crash sin commit |
 | Consistencia eventual acotada | Timeouts de saga + compensaciones reintentadas |
 | Mensajes auténticos y aislados por servicio | TLS + SASL por servicio + ACLs de mínimo privilegio en Kafka ([ADR-0010](adr/0010-security-tls-sasl-acls-and-secrets.md)) |
+| Servicio medido contra objetivos | SLOs de disponibilidad y de latencia de saga con alertas por burn rate y capacidad medida con k6 ([ADR-0011](adr/0011-slos-alerting-and-capacity.md), [capacity.md](capacity.md)) |
 | Tolerancia a fallos | 3 brokers (RF=3), 2 réplicas del consumer, failover de 10 s < timeout de saga; verificado con `make chaos` + `make audit` ([ADR-0009](adr/0009-high-availability-and-chaos-testing.md)) |
 | Contratos compatibles entre servicios | JSON Schema por versión + contract tests de productor/consumidor; upcasters para versiones viejas ([ADR-0008](adr/0008-contract-testing-and-versioning.md)) |
 
