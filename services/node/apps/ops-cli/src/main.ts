@@ -10,16 +10,52 @@ import {
   type DeadLetterSummary,
 } from '@edb/messaging';
 import { parseArgs } from 'node:util';
+import { audit } from './audit/consistency.js';
+import { readSnapshot } from './audit/pg-snapshot.js';
 import { z } from 'zod';
 
 const USAGE = `Usage:
   ops-cli dlq list <topic>                                   list dead letters of <topic>.dlq
   ops-cli dlq replay <topic> [selectors] [--dry-run]         send them back to <topic>
+  ops-cli audit [--since 1h] [--grace 30] [--stuck-after 120]
+                                                             cross-check orders, payments and stock
 
 Selectors (OR-ed, repeatable, at least one required):
   --id <messageId>   --key <aggregateId>   --type <messageType>   --all
 
-<topic> may be given with or without the ".dlq" suffix. Output is JSON on stdout.`;
+<topic> may be given with or without the ".dlq" suffix. --since accepts an ISO date or 30s/15m/2h.
+Output is JSON on stdout; audit exits 1 when an invariant is broken.`;
+
+const auditEnv = z.object({
+  ORDERS_DATABASE_URL: z.string().url(),
+  PAYMENTS_DATABASE_URL: z.string().url(),
+  INVENTORY_DATABASE_URL: z.string().url(),
+});
+
+const parseSince = (value: string, now: Date): Date => {
+  const relative = /^(\d+)([smh])$/.exec(value);
+  if (!relative) return new Date(value);
+  const seconds = Number(relative[1]) * { s: 1, m: 60, h: 3600 }[relative[2] as 's' | 'm' | 'h'];
+  return new Date(now.getTime() - seconds * 1000);
+};
+
+async function runAudit(values: { since?: string; grace?: string; 'stuck-after'?: string }): Promise<number> {
+  const urls = loadConfig(auditEnv);
+  const now = new Date();
+  const since = parseSince(values.since ?? '1h', now);
+  if (Number.isNaN(since.getTime())) throw new Error(`invalid --since ${values.since}`);
+  const snapshot = await readSnapshot(
+    { orders: urls.ORDERS_DATABASE_URL, payments: urls.PAYMENTS_DATABASE_URL, inventory: urls.INVENTORY_DATABASE_URL },
+    since,
+  );
+  const report = audit(snapshot, {
+    now,
+    graceSeconds: Number(values.grace ?? 30),
+    stuckAfterSeconds: Number(values['stuck-after'] ?? 120),
+  });
+  process.stdout.write(`${JSON.stringify({ since: since.toISOString(), ...report }, null, 2)}\n`);
+  return report.violations.length > 0 ? 1 : 0;
+}
 
 const env = z.object({
   KAFKA_BROKERS: z
@@ -48,10 +84,14 @@ async function main(argv: string[]): Promise<number> {
       type: { type: 'string', multiple: true },
       all: { type: 'boolean', default: false },
       'dry-run': { type: 'boolean', default: false },
+      since: { type: 'string' },
+      grace: { type: 'string' },
+      'stuck-after': { type: 'string' },
       help: { type: 'boolean', short: 'h', default: false },
     },
   });
   const [group, command, topic] = positionals;
+  if (group === 'audit' && !values.help) return runAudit(values);
   if (values.help || group !== 'dlq' || !topic || (command !== 'list' && command !== 'replay')) {
     process.stderr.write(`${USAGE}\n`);
     return values.help ? 0 : 2;

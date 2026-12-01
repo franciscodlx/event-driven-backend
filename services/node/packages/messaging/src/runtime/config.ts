@@ -8,6 +8,7 @@ export const baseEnvSchema = z.object({
     .min(1)
     .transform((v) => v.split(',').map((b) => b.trim())),
   KAFKA_CONSUMER_GROUP: z.string().min(1).optional(),
+  KAFKA_SESSION_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
   HTTP_PORT: z.coerce.number().int().positive().default(8080),
   CONSUMER_MAX_ATTEMPTS: z.coerce.number().int().positive().default(5),
   CONSUMER_INITIAL_DELAY_MS: z.coerce.number().int().nonnegative().default(200),

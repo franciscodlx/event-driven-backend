@@ -61,3 +61,23 @@ Mientras dure, las alertas de outbox de ese servicio no pueden dispararse.
 **Qué significa:** Prometheus no puede leer un *target* (collector, kafka-exporter).
 **Diagnóstico:** http://localhost:8188/targets.
 **Mitigación:** reiniciar el contenedor afectado; sin collector no hay métricas ni trazas de ningún servicio.
+
+## KafkaBrokerDown
+**Qué significa:** el clúster tiene menos de 3 brokers vivos. Con 2 se sigue escribiendo (`min.insync.replicas=2`);
+con 1, los productores `acks=all` fallan y los outbox acumulan (los relays reintentan, no se pierde nada).
+**Diagnóstico:** `docker compose ps kafka kafka-2 kafka-3` · logs del nodo caído · panel "Clúster Kafka".
+**Mitigación:** levantar el nodo (`docker compose start kafka-2`); se pone al día solo. Si falta disco, ampliar
+antes de arrancar.
+
+## KafkaUnderReplicatedPartitions
+**Qué significa:** hay particiones con menos réplicas en sincronía de las configuradas (normalmente porque un
+broker está caído o recuperándose). Un fallo más en esas particiones las dejaría sin escritura.
+**Diagnóstico:** `docker compose exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe --under-replicated-partitions`
+**Mitigación:** recuperar el broker afectado; si persiste con todos vivos, revisar red/disco del nodo rezagado.
+
+## ConsumerGroupShrunk
+**Qué significa:** el grupo `order-service` tiene menos de 2 miembros: una réplica de `order-consumer` no está
+corriendo. El sistema funciona (la otra tomó sus particiones) pero sin redundancia.
+**Diagnóstico:** `docker compose ps order-consumer` · logs de la réplica.
+**Mitigación:** `docker compose up -d order-consumer`. Tras una caída, ejecutar `make audit` para confirmar que
+no quedaron sagas inconsistentes.

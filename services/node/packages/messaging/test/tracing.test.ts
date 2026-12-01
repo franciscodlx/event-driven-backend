@@ -62,9 +62,16 @@ describe('trace propagation', () => {
       prunePublished: async () => 0,
     };
     const producer = new InMemoryProducer();
-    await new OutboxRelay(store, producer, new RetryPolicy({ maxAttempts: 3, initialDelayMs: 1 }), new FixedClock(), silentLogger, {
-      tracing,
-    }).relayOnce();
+    await new OutboxRelay(
+      store,
+      producer,
+      new RetryPolicy({ maxAttempts: 3, initialDelayMs: 1 }),
+      new FixedClock(),
+      silentLogger,
+      {
+        tracing,
+      },
+    ).relayOnce();
     const headers = producer.sent[0]?.headers ?? {};
 
     // 3. The consumer continues the trace; the handler runs with the CONSUMER span active.

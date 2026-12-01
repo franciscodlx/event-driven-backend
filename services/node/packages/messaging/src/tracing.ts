@@ -99,7 +99,10 @@ export class MessageTracing {
 
 export const markFailed = (span: Span, error: unknown, message?: string): void => {
   if (error instanceof Error) span.recordException(error);
-  span.setStatus({ code: SpanStatusCode.ERROR, message: message ?? (error instanceof Error ? error.message : String(error)) });
+  span.setStatus({
+    code: SpanStatusCode.ERROR,
+    message: message ?? (error instanceof Error ? error.message : String(error)),
+  });
 };
 
 /** Delegates to whatever propagator is globally registered at call time. */

@@ -16,7 +16,11 @@ outage() { curl -fsS -X PUT "$PAYMENTS/simulator/outage" -H 'Content-Type: appli
 # inject <examples/messages/file> <orderId> → publica el sobre con ese pedido y un id nuevo
 inject() {
   local file; file=$(mktemp)
-  jq --arg o "$2" --arg id "$(uuidgen | tr 'A-Z' 'a-z')" '.id = $id | .aggregateId = $o | .correlationId = $o | .payload.orderId = $o' "$1" >"$file"
+  # El importe es el total real del pedido (si existe): un cobro distinto lo detectaría `make audit`.
+  local cents; cents=$(curl -fsS "$ORDERS/orders/$2" 2>/dev/null | jq '.data.total.cents // 30000' || echo 30000)
+  jq --arg o "$2" --arg id "$(uuidgen | tr 'A-Z' 'a-z')" --argjson c "$cents" \
+    '.id = $id | .aggregateId = $o | .correlationId = $o | .payload.orderId = $o
+     | if .payload.amount then .payload.amount.cents = $c else .payload.amountCents = $c end' "$1" >"$file"
   make --no-print-directory inject TOPIC=payment.commands FILE="$file" | sed 's/^/  /'
   rm -f "$file"
 }

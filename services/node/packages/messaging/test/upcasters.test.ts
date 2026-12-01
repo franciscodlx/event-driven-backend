@@ -9,7 +9,10 @@ describe('Upcasters', () => {
   }));
 
   it('upgrades old payloads to the latest version', () => {
-    const v1 = { ...testMessage('ProcessPayment', 'o-1', { orderId: 'o-1', amountCents: 300, currency: 'MXN' }), version: 1 };
+    const v1 = {
+      ...testMessage('ProcessPayment', 'o-1', { orderId: 'o-1', amountCents: 300, currency: 'MXN' }),
+      version: 1,
+    };
     const latest = upcasters.upcast(v1);
     expect(latest.version).toBe(2);
     expect(latest.payload).toEqual({ orderId: 'o-1', amount: { cents: 300, currency: 'MXN' } });

@@ -12,6 +12,7 @@ Con el stack levantado (`make up`). Cada iteración deja sus ejemplos aquí.
 | `iteration-4-contracts.sh` | **Iteración 4** — `ProcessPayment` v2 en el outbox; contract tests; un v1 legado se acepta (upcaster) y un v99 va a la DLQ |
 | `messages/process-payment-v1.json`, `messages/process-payment-v99.json` | **Iteración 4** — sobres crudos para `make inject` (reemplaza los `REEMPLAZA-CON-*`) |
 | `../contracts/examples/*.json` | **Iteración 4** — sobre canónico de cada mensaje y versión (los usan los contract tests) |
+| `iteration-5-resilience.sh` | **Iteración 5** — Kafka de 3 nodos y 2 consumers; caída de un broker y de un consumer en vivo; auditoría de consistencia |
 | `promql.md` | **Iteración 3** — catálogo de consultas PromQL (throughput, p95, DLQ, outbox, lag, negocio) |
 
 Con `curl`:

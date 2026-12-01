@@ -21,6 +21,35 @@ groups:
           description: "Quedaron en status='failed' y no se reintentarán solos: requieren intervención manual."
           runbook: docs/runbooks.md#outboxmessagesfailed
 
+  - name: edb-kafka
+    rules:
+      - alert: KafkaBrokerDown
+        expr: max(kafka_brokers) < 3
+        for: 1m
+        labels: { severity: critical }
+        annotations:
+          summary: "El clúster Kafka tiene {{ $value }} de 3 brokers"
+          description: "Con min.insync.replicas=2 se sigue escribiendo con un broker menos; con dos menos, los productores (acks=all) se bloquean y el outbox acumula."
+          runbook: docs/runbooks.md#kafkabrokerdown
+
+      - alert: KafkaUnderReplicatedPartitions
+        expr: sum(kafka_topic_partition_under_replicated_partition) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} particiones sin todas sus réplicas en sincronía"
+          description: "Un broker caído o rezagado: un fallo más en esas particiones dejaría de aceptar escrituras."
+          runbook: docs/runbooks.md#kafkaunderreplicatedpartitions
+
+      - alert: ConsumerGroupShrunk
+        expr: max by (consumergroup) (kafka_consumergroup_members{consumergroup="order-service"}) < 2
+        for: 2m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.consumergroup }} tiene {{ $value }} miembro(s) de 2"
+          description: "Una réplica del consumer no está en el grupo: sigue funcionando, pero sin redundancia."
+          runbook: docs/runbooks.md#consumergroupshrunk
+
   - name: edb-consumers
     rules:
       - alert: DeadLetterQueueReceivingMessages

@@ -180,6 +180,8 @@ legacy=$(place_order "$(new_key)" cust-1 SKU-003 1 2500)
 wait_for "$legacy" CANCELLED
 outage false
 file=$(envelope_from ProcessPayment.v1 "$legacy" 1)
+# A legacy producer still charges the real order total (the consistency audit checks it).
+jq '.payload.amountCents = 2500' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
 make --no-print-directory inject TOPIC=payment.commands FILE="$file" >/dev/null
 rm -f "$file"
 deadline=$((SECONDS + TIMEOUT)) payment=""

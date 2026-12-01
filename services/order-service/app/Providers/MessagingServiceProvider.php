@@ -119,6 +119,7 @@ final class MessagingServiceProvider extends ServiceProvider
             $app->make(MessageConsumer::class),
             $app->make(LoggerInterface::class),
             $app->make(TelemetryFlusher::class),
+            sessionTimeoutMs: (int) config('messaging.consumer.session_timeout_ms'),
         ));
     }
 

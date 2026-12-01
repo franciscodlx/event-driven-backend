@@ -8,6 +8,7 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - PHP: `cd services/order-service && php artisan test` · `vendor/bin/phpstan analyse` (nivel 8) · `vendor/bin/pint`
 - Node: `cd services/node && pnpm test` · `pnpm typecheck` (compila `packages/*` primero) · `pnpm lint`
 - DLQ: `make dlq-list TOPIC=…` · `make dlq-replay TOPIC=… ARGS="--key <orderId>"` · `make outage ON=true|false`
+- Resiliencia: `make chaos` (carga + caídas) · `make audit [SINCE=1h]` (invariantes entre servicios)
 - Contratos: `make contracts` · `make inject TOPIC=… FILE=…` (sólo dev)
 - Observabilidad: `make alerts-test` (promtool) · `make alerts` · Grafana :8187 · Prometheus :8188
 - CI: `.github/workflows/ci.yml` (php · node · alerts · e2e)
@@ -28,10 +29,13 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
   (`OTEL_PHP_AUTOLOAD_ENABLED`, `node --import @edb/telemetry/register`).
 - La DLQ no se modifica: se reprocesa con `ops-cli` (`make dlq-replay`), que conserva id/key/bytes (ADR-0006).
 - `SIMULATOR_CONTROLS` (PUT /simulator/outage) es sólo para desarrollo/e2e.
+- Kafka: 3 nodos, tópicos RF=3 / min ISR 2 (`infra/kafka/create-topics.sh`); `KAFKA_BROKERS` lista los 3.
+  `KAFKA_SESSION_TIMEOUT_MS` (10 s) debe quedar por debajo de `SAGA_STEP_TIMEOUT_SECONDS` (ADR-0009).
+  Tras tocar mensajería, saga o compensaciones: `make chaos` debe pasar con 0 violaciones de `ops-cli audit`.
 - Métricas (ADR-0007): `MessagingMetrics` idéntico en ambos kits; nombres/atributos son contrato de
   `infra/prometheus/alerts.yml` y del dashboard. Al renombrar, actualizar reglas + `alerts.test.yml` + dashboard.
   Los gauges de BD los registra sólo el proceso del relay. En PHP sólo relay/consumer exportan métricas
   (`TelemetryFlusher::tick()` en su bucle). Toda alerta nueva lleva runbook (`docs/runbooks.md`) y test promtool.
 
 ## Puertos locales
-8181 order-api · 8182 payment · 8183 inventory · 8186 jaeger · 8187 grafana · 8188 prometheus · 8190 kafka-ui · 29092 kafka · 55432 postgres
+8181 order-api · 8182 payment · 8183 inventory · 8186 jaeger · 8187 grafana · 8188 prometheus · 8190 kafka-ui · 29092–29094 kafka · 55432 postgres

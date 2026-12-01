@@ -43,7 +43,9 @@ describe('MessagingMetrics', () => {
       Object.entries(attributes).every(([k, v]) => p.attributes[k] === v),
     );
     if (!point || !metric) return undefined;
-    return metric.dataPointType === DataPointType.HISTOGRAM ? (point.value as Histogram).count : (point.value as number);
+    return metric.dataPointType === DataPointType.HISTOGRAM
+      ? (point.value as Histogram).count
+      : (point.value as number);
   };
 
   it('measures every consumer outcome and counts retries', async () => {
@@ -82,7 +84,11 @@ describe('MessagingMetrics', () => {
     expect(await value('messaging.process.duration', { ...base, 'edb.processing.outcome': 'processed' })).toBe(1);
     expect(await value('messaging.process.duration', { ...base, 'edb.processing.outcome': 'duplicate' })).toBe(1);
     expect(
-      await value('messaging.process.duration', { ...base, 'edb.processing.outcome': 'dead_lettered', 'edb.message.type': 'Broken' }),
+      await value('messaging.process.duration', {
+        ...base,
+        'edb.processing.outcome': 'dead_lettered',
+        'edb.message.type': 'Broken',
+      }),
     ).toBe(1);
     expect(await value('edb.consumer.retries', { ...base, 'edb.message.type': 'Something' })).toBe(1);
   });
@@ -99,7 +105,10 @@ describe('MessagingMetrics', () => {
     });
     const store: OutboxStore = {
       processBatch: async (_limit, work) => {
-        await work([row('1', 'Ok'), row('2', 'Ko')], { markPublished: async () => undefined, markFailed: async () => undefined });
+        await work([row('1', 'Ok'), row('2', 'Ko')], {
+          markPublished: async () => undefined,
+          markFailed: async () => undefined,
+        });
         return true;
       },
       prunePublished: async () => 0,
@@ -107,12 +116,21 @@ describe('MessagingMetrics', () => {
     const producer = new InMemoryProducer();
     producer.failures.set('2', 'broker unavailable');
 
-    await new OutboxRelay(store, producer, new RetryPolicy({ maxAttempts: 3, initialDelayMs: 1 }), new FixedClock(), silentLogger, {
-      metrics,
-    }).relayOnce();
+    await new OutboxRelay(
+      store,
+      producer,
+      new RetryPolicy({ maxAttempts: 3, initialDelayMs: 1 }),
+      new FixedClock(),
+      silentLogger,
+      {
+        metrics,
+      },
+    ).relayOnce();
 
     expect(await value('edb.outbox.relayed', { 'edb.relay.outcome': 'published', 'edb.message.type': 'Ok' })).toBe(1);
-    expect(await value('edb.outbox.relayed', { 'edb.relay.outcome': 'retry_scheduled', 'edb.message.type': 'Ko' })).toBe(1);
+    expect(
+      await value('edb.outbox.relayed', { 'edb.relay.outcome': 'retry_scheduled', 'edb.message.type': 'Ko' }),
+    ).toBe(1);
   });
 
   it('samples the outbox gauges on collection and skips failing samples', async () => {

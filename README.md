@@ -8,8 +8,8 @@ en **Laravel** y **Node.js** sobre **Kafka**.
 | `order-service` | Laravel 13 · PHP 8.4 · FrankenPHP · php-rdkafka | API de pedidos + **orquestador de la saga** |
 | `inventory-service` | Node 22 · TypeScript · KafkaJS · Fastify | Reserva / liberación de stock |
 | `payment-service` | Node 22 · TypeScript · KafkaJS · Fastify | Cobro / reembolso (gateway simulado) |
-| `ops-cli` | Node 22 · TypeScript | Inspección y *replay* de DLQ |
-| Infra | Kafka 3.9 (KRaft) · Postgres 17 · Kafka UI | Base de datos por servicio, DLQ por tópico |
+| `ops-cli` | Node 22 · TypeScript | Inspección y *replay* de DLQ, auditoría de consistencia entre servicios |
+| Infra | Kafka 3.9 (KRaft, 3 nodos, RF=3) · Postgres 17 · Kafka UI | Base de datos por servicio, DLQ por tópico, tolera la caída de un broker |
 | Observabilidad | OTel Collector · Jaeger 2 · Prometheus 3 · Grafana 12 · kafka-exporter | Trazas, métricas, alertas con runbook |
 
 ## Arranque rápido
@@ -17,6 +17,7 @@ en **Laravel** y **Node.js** sobre **Kafka**.
 ```bash
 make up        # construye y levanta todo (≈1 min la primera vez)
 make e2e       # 11 escenarios end-to-end contra el stack real
+make chaos     # carga + caídas (pago, broker, consumer, Postgres, relay) + auditoría de consistencia
 make down      # o `make reset` para borrar volúmenes
 ```
 
@@ -74,6 +75,7 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | Métricas (OTel) | `src/Messaging/Metrics`, `src/Messaging/Telemetry`, `Ordering/Infrastructure/Telemetry` | `packages/messaging/src/metrics.ts` |
 | Contratos (JSON Schema) + contract tests | `tests/Contract`, `tests/Support/Contracts.php` | `test-support/`, `apps/*/test/contract.test.ts` |
 | Versionado (upcasters) | `src/Messaging/Versioning` | `packages/messaging/src/upcasters.ts` |
+| Alta disponibilidad + caos | `order-consumer` ×2, `session.timeout.ms` acotado | `scripts/chaos.sh`, `apps/ops-cli/src/audit` |
 | Alertas + runbooks | `infra/prometheus/alerts.yml` (+ tests), [`docs/runbooks.md`](docs/runbooks.md) | ← compartidas |
 
 Diseño y decisiones: [`docs/architecture.md`](docs/architecture.md) · ADRs en [`docs/adr/`](docs/adr) ·
@@ -90,6 +92,7 @@ infra/                     init de Postgres (DB por servicio) y creación de tó
   prometheus/              scrape, alerts.yml y sus tests (promtool)
   grafana/                 datasources y dashboard provisionados
 scripts/e2e.sh             escenarios end-to-end
+scripts/chaos.sh           prueba de caos bajo carga + auditoría
 services/order-service/    Laravel
   src/Messaging/           kit reutilizable (envelope, outbox, inbox, consumer, Kafka)
   src/Ordering/            bounded context: Domain · Application · Infrastructure
@@ -99,17 +102,17 @@ services/node/             monorepo pnpm
   packages/telemetry/      @edb/telemetry — bootstrap del SDK de OpenTelemetry (--import)
   apps/inventory-service/  domain · application · infrastructure · main.ts
   apps/payment-service/
-  apps/ops-cli/            CLI de operación (DLQ list / replay)
+  apps/ops-cli/            CLI de operación (DLQ list / replay, audit)
 .github/workflows/ci.yml   lint + tests por stack y e2e con el stack completo
 ```
 
 ## Calidad
 
 ```bash
-make test         # PHPUnit (57) + Vitest (57)
+make test         # PHPUnit (57) + Vitest (61)
 make contracts    # sólo contract tests (productor/consumidor contra contracts/schemas)
 make lint         # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
-make alerts-test  # promtool: sintaxis + tests unitarios de las 9 alertas (no necesita el stack)
+make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no necesita el stack)
 ```
 
 - Dominio puro sin framework (saga, agregados) → tests unitarios sin IO.
@@ -133,10 +136,12 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 9 alertas (no ne
 | `make dlq-replay TOPIC=payment.commands ARGS="--key <orderId>"` | reinyecta al tópico original (`--id`, `--type`, `--all`, `--dry-run`) |
 | `make outage ON=true\|false` | simula la caída de la pasarela de pagos (sólo dev) |
 | `make inject TOPIC=… FILE=…` | publica un sobre crudo (sólo dev: probar versiones viejas/futuras) |
+| `make audit [SINCE=1h]` | verifica que pedidos, pagos y stock cuadren entre los 3 servicios (exit 1 si no) |
+| `make chaos` | prueba de caos completa (~2 min) |
 | `make alerts` | alertas pending/firing (también en Grafana y http://localhost:8188/alerts) |
 | `OTEL_SDK_DISABLED=true make up` | apagar trazas y métricas |
 | `make outbox` | estado del outbox de cada servicio |
-| `SAGA_STEP_TIMEOUT_SECONDS=30 make up` | cambiar el timeout de paso de la saga |
+| `SAGA_STEP_TIMEOUT_SECONDS=30 make up` | cambiar el timeout de paso de la saga (mantenerlo > `KAFKA_SESSION_TIMEOUT_MS`) |
 
 Procesos del order-service (misma imagen, distinto comando): `order-api`, `order-relay` (`outbox:relay`),
 `order-consumer` (`messaging:consume`), `order-scheduler` (`schedule:work` → `saga:expire`, `messaging:prune`).
@@ -144,8 +149,8 @@ Todos manejan `SIGTERM` para apagado ordenado. Los servicios Node corren consume
 
 ## Llevarlo a producción (lo que falta a propósito)
 
-- Kafka con replicación ≥ 3, `min.insync.replicas=2`, TLS/SASL; secretos fuera del compose (la `APP_KEY` del
-  compose es sólo de desarrollo).
+- Kafka con TLS/SASL y brokers en hosts/zonas distintas; secretos fuera del compose (la `APP_KEY` del compose es
+  sólo de desarrollo).
 - CDC (Debezium) en lugar de polling si el volumen lo exige.
 - Alertmanager (o Grafana Alerting) para enrutar las alertas por `severity` a guardia/Slack; retención y HA de
   Prometheus (o un backend remoto vía el collector).

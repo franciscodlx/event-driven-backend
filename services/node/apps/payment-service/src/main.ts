@@ -74,7 +74,12 @@ async function main(): Promise<void> {
 
   const consumer = new KafkaConsumerRunner(
     kafka,
-    { groupId: consumerName, topics: [Topics.paymentCommands], onCrash: () => process.exit(1) },
+    {
+      groupId: consumerName,
+      topics: [Topics.paymentCommands],
+      onCrash: () => process.exit(1),
+      sessionTimeoutMs: config.KAFKA_SESSION_TIMEOUT_MS,
+    },
     new MessageConsumer({
       consumerName,
       handlers,

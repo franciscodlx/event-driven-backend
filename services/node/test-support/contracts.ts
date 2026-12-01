@@ -11,7 +11,12 @@ import type { Message } from '@edb/messaging';
 export const contractsDir = fileURLToPath(new URL('../../../contracts/', import.meta.url));
 const read = (path: string): unknown => JSON.parse(readFileSync(contractsDir + path, 'utf8'));
 
-const ajv = new Ajv2020({ allErrors: true, strict: true, strictTuples: false, keywords: ['x-producer', 'x-topic', 'x-version'] });
+const ajv = new Ajv2020({
+  allErrors: true,
+  strict: true,
+  strictTuples: false,
+  keywords: ['x-producer', 'x-topic', 'x-version'],
+});
 (addFormatsModule as unknown as (a: Ajv2020) => void)(ajv);
 
 export const schemaFiles = readdirSync(contractsDir + 'schemas').filter((f) => f.endsWith('.schema.json'));
@@ -31,7 +36,8 @@ export function contractViolations(message: Message<unknown>): string[] {
   const name = `${message.type}.v${message.version}`;
   const payload = payloads.get(name);
   if (!payload) return [...errors, `no schema contracts/schemas/${name}.schema.json`];
-  if (!payload(message.payload)) errors.push(...(payload.errors ?? []).map((e) => `${name}${e.instancePath} ${e.message}`));
+  if (!payload(message.payload))
+    errors.push(...(payload.errors ?? []).map((e) => `${name}${e.instancePath} ${e.message}`));
   return errors;
 }
 

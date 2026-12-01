@@ -28,6 +28,7 @@ final readonly class KafkaConsumerLoop
         private LoggerInterface $logger,
         private TelemetryFlusher $telemetry,
         private int $pollTimeoutMs = 1000,
+        private int $sessionTimeoutMs = 10_000,
     ) {}
 
     /**
@@ -41,6 +42,9 @@ final readonly class KafkaConsumerLoop
         $conf->set('enable.auto.commit', 'false');
         $conf->set('auto.offset.reset', 'earliest');
         $conf->set('enable.partition.eof', 'false');
+        // Failover time of a crashed member (heartbeats run on librdkafka's own thread).
+        $conf->set('session.timeout.ms', (string) $this->sessionTimeoutMs);
+        $conf->set('heartbeat.interval.ms', (string) max(1000, intdiv($this->sessionTimeoutMs, 3)));
 
         $kafka = new KafkaConsumer($conf);
         $kafka->subscribe($topics);

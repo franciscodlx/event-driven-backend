@@ -15,7 +15,7 @@
         │ inventory.events          │ inventory.commands
         │ payment.events            │ payment.commands      order.events
 ┌───────┴──────────────────────────▼─────────────────────────────┐
-│                     Kafka (KRaft, 3 particiones)                │
+│        Kafka (KRaft, 3 nodos · RF=3 · min ISR 2 · 3 particiones)│
 │               + <topic>.dlq por cada tópico consumido           │
 └───────▲──────────────────┬──────────────▲──────────────┬───────┘
         │                  │              │              │
@@ -66,6 +66,7 @@ Cliente        order-service                Kafka              inventory        
 | Orden por pedido | key = orderId, reintento bloqueante, relay no adelanta keys con reintento pendiente |
 | Sin pérdida ante mensajes venenosos | DLQ con bytes originales; si la DLQ falla, crash sin commit |
 | Consistencia eventual acotada | Timeouts de saga + compensaciones reintentadas |
+| Tolerancia a fallos | 3 brokers (RF=3), 2 réplicas del consumer, failover de 10 s < timeout de saga; verificado con `make chaos` + `make audit` ([ADR-0009](adr/0009-high-availability-and-chaos-testing.md)) |
 | Contratos compatibles entre servicios | JSON Schema por versión + contract tests de productor/consumidor; upcasters para versiones viejas ([ADR-0008](adr/0008-contract-testing-and-versioning.md)) |
 
 ## Observabilidad

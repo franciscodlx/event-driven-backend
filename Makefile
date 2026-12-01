@@ -29,6 +29,9 @@ logs: ## Logs en vivo de los servicios de negocio
 e2e: ## Ejecuta los escenarios end-to-end contra el stack levantado
 	./scripts/e2e.sh
 
+chaos: ## Prueba de caos bajo carga + auditoría de consistencia (stack levantado, ~3 min)
+	./scripts/chaos.sh
+
 test: test-php test-node ## Tests unitarios + feature de ambos stacks
 
 test-php: ## Tests de Laravel (PHPUnit, SQLite en memoria)
@@ -78,6 +81,9 @@ dlq-list: ## Lista una DLQ con ops-cli:  make dlq-list TOPIC=payment.commands
 dlq-replay: ## Reinyecta mensajes de una DLQ:  make dlq-replay TOPIC=payment.commands ARGS="--key <orderId>"
 	@$(COMPOSE) run --rm -T ops-cli dlq replay $(TOPIC) $(ARGS)
 
+audit: ## Auditoría de consistencia entre servicios:  make audit [SINCE=1h]
+	@$(COMPOSE) run --rm -T ops-cli audit --since $(or $(SINCE),1h)
+
 outage: ## Simula caída de la pasarela de pago:  make outage ON=true|false
 	@curl -fsS -X PUT http://localhost:8182/simulator/outage -H 'Content-Type: application/json' -d '{"enabled":$(ON)}'; echo
 
@@ -86,4 +92,4 @@ outbox: ## Estado del outbox de cada servicio
 	@$(COMPOSE) exec -T postgres psql -U payments -d payments -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 	@$(COMPOSE) exec -T postgres psql -U inventory -d inventory -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 
-.PHONY: help up down reset ps logs e2e test test-php test-node alerts-test alerts contracts inject lint install dlq dlq-list dlq-replay outage outbox
+.PHONY: help up down reset ps logs e2e chaos test test-php test-node alerts-test alerts contracts inject lint install dlq dlq-list dlq-replay audit outage outbox

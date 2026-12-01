@@ -19,11 +19,27 @@ export class KafkaConsumerRunner {
 
   constructor(
     kafka: Kafka,
-    private readonly options: { groupId: string; topics: string[]; onCrash: (error: Error) => void },
+    private readonly options: {
+      groupId: string;
+      topics: string[];
+      onCrash: (error: Error) => void;
+      /**
+       * Failover time of a crashed member: its partitions stay assigned until this expires. Keep it
+       * well below the saga step timeout (ADR-0009). Retries heartbeat in between, so it is not a
+       * limit on handler duration.
+       */
+      sessionTimeoutMs?: number;
+    },
     private readonly pipeline: MessageConsumer,
     private readonly logger: Logger,
   ) {
-    this.consumer = kafka.consumer({ groupId: options.groupId, allowAutoTopicCreation: false, sessionTimeout: 30_000 });
+    const sessionTimeout = options.sessionTimeoutMs ?? 10_000;
+    this.consumer = kafka.consumer({
+      groupId: options.groupId,
+      allowAutoTopicCreation: false,
+      sessionTimeout,
+      heartbeatInterval: Math.max(1_000, Math.floor(sessionTimeout / 3)),
+    });
   }
 
   async start(): Promise<void> {

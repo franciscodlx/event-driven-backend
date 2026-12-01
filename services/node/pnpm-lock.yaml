@@ -74,6 +74,9 @@ importers:
       '@edb/messaging':
         specifier: workspace:*
         version: link:../../packages/messaging
+      pg:
+        specifier: ^8.23.1
+        version: 8.23.1
       zod:
         specifier: ^3.24.1
         version: 3.25.76

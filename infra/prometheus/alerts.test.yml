@@ -128,3 +128,50 @@ tests:
               summary: "payment-service no reporta métricas"
               description: "El proceso del relay está caído o no llega al collector. Las demás alertas de ese servicio quedan ciegas."
               runbook: docs/runbooks.md#servicemetricsmissing
+
+  - name: kafka broker down and partitions under-replicated
+    interval: 30s
+    input_series:
+      - series: 'kafka_brokers{job="kafka-exporter"}'
+        values: '3 3 2 2 2 2 2 2 3 3'
+      - series: 'kafka_topic_partition_under_replicated_partition{topic="payment.commands", partition="0"}'
+        values: '0 0 1 1 1 1 1 1 0 0'
+      - series: 'kafka_topic_partition_under_replicated_partition{topic="payment.commands", partition="1"}'
+        values: '0 0 1 1 1 1 1 1 0 0'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: KafkaBrokerDown
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations:
+              summary: "El clúster Kafka tiene 2 de 3 brokers"
+              description: "Con min.insync.replicas=2 se sigue escribiendo con un broker menos; con dos menos, los productores (acks=all) se bloquean y el outbox acumula."
+              runbook: docs/runbooks.md#kafkabrokerdown
+      - eval_time: 3m30s
+        alertname: KafkaUnderReplicatedPartitions
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "2 particiones sin todas sus réplicas en sincronía"
+              description: "Un broker caído o rezagado: un fallo más en esas particiones dejaría de aceptar escrituras."
+              runbook: docs/runbooks.md#kafkaunderreplicatedpartitions
+      - eval_time: 4m30s
+        alertname: KafkaBrokerDown
+        exp_alerts: []
+
+  - name: consumer group loses a replica
+    interval: 30s
+    input_series:
+      - series: 'kafka_consumergroup_members{consumergroup="order-service"}'
+        values: '2 2 1 1 1 1 1 1'
+      - series: 'kafka_consumergroup_members{consumergroup="payment-service"}'
+        values: '1 1 1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ConsumerGroupShrunk
+        exp_alerts:
+          - exp_labels: { severity: warning, consumergroup: order-service }
+            exp_annotations:
+              summary: "order-service tiene 1 miembro(s) de 2"
+              description: "Una réplica del consumer no está en el grupo: sigue funcionando, pero sin redundancia."
+              runbook: docs/runbooks.md#consumergroupshrunk

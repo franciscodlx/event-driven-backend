@@ -48,7 +48,10 @@ export class MessagingMetrics {
   }
 
   recordProcessed(raw: ConsumedMessage, consumerGroup: string, outcome: ProcessingOutcome, seconds: number): void {
-    this.processDuration.record(seconds, { ...consumerAttributes(raw, consumerGroup), 'edb.processing.outcome': outcome });
+    this.processDuration.record(seconds, {
+      ...consumerAttributes(raw, consumerGroup),
+      'edb.processing.outcome': outcome,
+    });
   }
 
   recordRetry(raw: ConsumedMessage, consumerGroup: string): void {

@@ -75,9 +75,12 @@ describe('DeadLetterReplayer', () => {
   it('reports letters the broker did not accept', async () => {
     const producer = new InMemoryProducer();
     producer.failures.set('payment.commands.dlq/0/1', 'broker down');
-    const result = await new DeadLetterReplayer(reader(letters), producer, new FixedClock()).replay('payment.commands', {
-      all: true,
-    });
+    const result = await new DeadLetterReplayer(reader(letters), producer, new FixedClock()).replay(
+      'payment.commands',
+      {
+        all: true,
+      },
+    );
     expect(result.replayed.map((s) => s.messageId)).toEqual(['m-1']);
     expect(result.failed).toEqual([expect.objectContaining({ error: 'broker down' })]);
   });

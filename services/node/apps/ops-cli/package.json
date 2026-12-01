@@ -12,6 +12,7 @@
   },
   "dependencies": {
     "@edb/messaging": "workspace:*",
+    "pg": "^8.23.1",
     "zod": "^3.24.1"
   }
 }

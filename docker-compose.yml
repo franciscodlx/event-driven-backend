@@ -12,6 +12,34 @@ x-otel-env: &otel-env
   OTEL_PROPAGATORS: tracecontext,baggage
   OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
 
+x-kafka-env: &kafka-env
+  CLUSTER_ID: edb-local-kraft-cluster-01
+  KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  KAFKA_DEFAULT_REPLICATION_FACTOR: 3
+  KAFKA_MIN_INSYNC_REPLICAS: 2
+  KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
+  KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
+  KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+  KAFKA_HEAP_OPTS: -Xms384m -Xmx384m
+
+x-kafka-broker: &kafka-broker
+  image: apache/kafka:3.9.1
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+    interval: 5s
+    timeout: 10s
+    retries: 30
+
+# Clients bootstrap from every node, so any single broker may be down.
+x-kafka-brokers: &kafka-brokers kafka:9092,kafka-2:9092,kafka-3:9092
+
 x-order-service: &order-service
   build: ./services/order-service
   image: edb/order-service:local
@@ -35,7 +63,7 @@ x-order-service: &order-service
     DB_DATABASE: orders
     DB_USERNAME: orders
     DB_PASSWORD: orders
-    KAFKA_BROKERS: kafka:9092
+    KAFKA_BROKERS: *kafka-brokers
     KAFKA_CLIENT_ID: order-service
     KAFKA_CONSUMER_GROUP: order-service
     SAGA_STEP_TIMEOUT_SECONDS: ${SAGA_STEP_TIMEOUT_SECONDS:-15}
@@ -67,36 +95,48 @@ services:
       timeout: 3s
       retries: 30
 
+  # Three KRaft nodes (broker + controller). Topics: replication factor 3, min.insync.replicas 2, so with
+  # acks=all producers one node can be down without losing writes or availability (ADR-0009).
+  # "kafka" keeps its name for tooling (`docker compose exec kafka …`).
   kafka:
-    image: apache/kafka:3.9.1
+    <<: *kafka-broker
     environment:
+      <<: *kafka-env
       KAFKA_NODE_ID: 1
-      KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
-      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
-      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
-      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
-      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
     ports: ["127.0.0.1:29092:29092"]
-    volumes: [kafkadata:/var/lib/kafka/data]
-    healthcheck:
-      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
-      interval: 5s
-      timeout: 10s
-      retries: 30
+    volumes: [kafkadata1:/var/lib/kafka/data]
+
+  kafka-2:
+    <<: *kafka-broker
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 2
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:29093
+    ports: ["127.0.0.1:29093:29093"]
+    volumes: [kafkadata2:/var/lib/kafka/data]
+
+  kafka-3:
+    <<: *kafka-broker
+    environment:
+      <<: *kafka-env
+      KAFKA_NODE_ID: 3
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:29094
+    ports: ["127.0.0.1:29094:29094"]
+    volumes: [kafkadata3:/var/lib/kafka/data]
 
   kafka-init:
     image: apache/kafka:3.9.1
     entrypoint: ["/bin/bash", "/scripts/create-topics.sh"]
     volumes: [./infra/kafka:/scripts:ro]
+    environment: { BOOTSTRAP: "kafka:9092,kafka-2:9092,kafka-3:9092" }
     depends_on:
       kafka: { condition: service_healthy }
+      kafka-2: { condition: service_healthy }
+      kafka-3: { condition: service_healthy }
     restart: "no"
 
   # ---------------------------------------------------------------- observability (ADR-0005, ADR-0007)
@@ -125,7 +165,7 @@ services:
 
   kafka-exporter:
     image: danielqsj/kafka-exporter:v1.9.0
-    command: ["--kafka.server=kafka:9092", "--topic.filter=^[^_].*", "--group.filter=.*"]
+    command: ["--kafka.server=kafka:9092", "--kafka.server=kafka-2:9092", "--kafka.server=kafka-3:9092", "--topic.filter=^[^_].*", "--group.filter=.*"]
     restart: unless-stopped   # retries until the broker is reachable
     depends_on:
       kafka: { condition: service_healthy }
@@ -150,7 +190,7 @@ services:
     image: kafbat/kafka-ui:v1.3.0
     environment:
       KAFKA_CLUSTERS_0_NAME: local
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092,kafka-2:9092,kafka-3:9092
     ports: ["127.0.0.1:8190:8080"]
     depends_on:
       kafka: { condition: service_healthy }
@@ -177,13 +217,18 @@ services:
     command: ["php", "artisan", "outbox:relay"]
     healthcheck: { disable: true }
 
+  # Two members of the "order-service" consumer group: Kafka splits the partitions between them and
+  # moves them to the survivor when one dies (ADR-0009). Each replica reports metrics as its own instance.
   order-consumer:
     <<: *order-service
+    deploy: { replicas: 2 }
     environment:
       <<: *order-env
       OTEL_METRICS_EXPORTER: otlp
-      OTEL_RESOURCE_ATTRIBUTES: service.instance.id=order-consumer,edb.process=consumer
-    command: ["php", "artisan", "messaging:consume"]
+    command:
+      - sh
+      - -c
+      - OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$$HOSTNAME,edb.process=consumer" exec php artisan messaging:consume
     healthcheck: { disable: true }
 
   order-scheduler:
@@ -201,7 +246,7 @@ services:
       OTEL_SERVICE_NAME: payment-service
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=payment-service
       DATABASE_URL: postgres://payments:payments@postgres:5432/payments
-      KAFKA_BROKERS: kafka:9092
+      KAFKA_BROKERS: *kafka-brokers
       PAYMENT_APPROVAL_LIMIT_CENTS: 1000000
       PAYMENT_FLAKY_FAILURES: 2
       SIMULATOR_CONTROLS: "true"   # dev only: PUT /simulator/outage
@@ -216,7 +261,7 @@ services:
       OTEL_SERVICE_NAME: inventory-service
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=inventory-service
       DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
-      KAFKA_BROKERS: kafka:9092
+      KAFKA_BROKERS: *kafka-brokers
     ports: ["127.0.0.1:8183:8080"]
 
   # ---------------------------------------------------------------- tools (docker compose run --rm ops-cli …)
@@ -225,7 +270,11 @@ services:
     image: edb/ops-cli:local
     profiles: [tools]
     environment:
-      KAFKA_BROKERS: kafka:9092
+      KAFKA_BROKERS: *kafka-brokers
+      # Read-only cross-service audit (ops-cli audit); dev credentials only.
+      ORDERS_DATABASE_URL: postgres://orders:orders@postgres:5432/orders
+      PAYMENTS_DATABASE_URL: postgres://payments:payments@postgres:5432/payments
+      INVENTORY_DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
     entrypoint: ["node", "dist/main.js"]
     command: ["--help"]
     healthcheck: { disable: true }
@@ -235,5 +284,7 @@ services:
 
 volumes:
   pgdata:
-  kafkadata:
+  kafkadata1:
+  kafkadata2:
+  kafkadata3:
   promdata:
