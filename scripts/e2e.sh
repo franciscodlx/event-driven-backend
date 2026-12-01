@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # End-to-end scenarios against the running stack (make up). Each one exercises a pattern:
 #   saga happy path · rejection · compensation · retries · DLQ + timeout · HTTP idempotency ·
-#   duplicate delivery (outbox re-publish → inbox dedupe)
+#   duplicate delivery (outbox re-publish → inbox dedupe) · distributed tracing · DLQ replay
 set -euo pipefail
 
 ORDERS=${ORDERS_URL:-http://localhost:8181/api}
 INVENTORY=${INVENTORY_URL:-http://localhost:8183}
 PAYMENTS=${PAYMENTS_URL:-http://localhost:8182}
+JAEGER=${JAEGER_URL:-http://localhost:8186}
 TIMEOUT=${E2E_TIMEOUT:-60}
 
 green() { printf '\033[32m%s\033[0m\n' "$*"; }
@@ -36,6 +37,9 @@ wait_for() {
   curl -fsS "$ORDERS/orders/$1" | jq '.data | {status, statusReason, saga}'
   fail "order $1 expected $2 but is $status"
 }
+
+ops() { docker compose run --rm -T ops-cli "$@" 2>/dev/null; }
+outage() { curl -fsS -X PUT "$PAYMENTS/simulator/outage" -H 'Content-Type: application/json' -d "{\"enabled\":$1}" >/dev/null; }
 
 available() { curl -fsS "$INVENTORY/products" | jq -r ".data[] | select(.sku == \"$1\") | .available"; }
 
@@ -88,6 +92,48 @@ sleep 3
 [[ $(available SKU-001) == "$before" ]] && green "✓ stock unchanged ($before): duplicate ignored" || fail "stock was reserved twice"
 docker compose logs inventory-service 2>/dev/null | grep "$happy" | grep -q 'Duplicate message skipped' &&
   green "✓ inventory-service logged the duplicate"
+
+step "8. Distributed tracing: one trace spans HTTP → outbox → Kafka → Node → Kafka → saga"
+headers=$(mktemp)
+traced=$(curl -fsS -D "$headers" -X POST "$ORDERS/orders" -H 'Content-Type: application/json' -H "Idempotency-Key: $(new_key)" \
+  -d '{"customerId":"cust-1","currency":"MXN","items":[{"sku":"SKU-001","quantity":1,"unitPriceCents":1000}]}' | jq -r '.data.id')
+trace_id=$(awk 'tolower($1) == "x-trace-id:" {print $2}' "$headers" | tr -d '\r')
+rm -f "$headers"
+[[ -n $trace_id ]] || fail "order-api did not return X-Trace-Id"
+wait_for "$traced" CONFIRMED
+deadline=$((SECONDS + 20)) services=""
+while ((SECONDS < deadline)); do
+  services=$(curl -fsS "$JAEGER/api/traces/$trace_id" 2>/dev/null |
+    jq -r '[.data[0].processes[].serviceName] | unique | join(",")' 2>/dev/null || true)
+  [[ $services == "inventory-service,order-service,payment-service" ]] && break
+  sleep 2
+done
+[[ $services == "inventory-service,order-service,payment-service" ]] || fail "trace $trace_id only reached: ${services:-nothing}"
+spans=$(curl -fsS "$JAEGER/api/traces/$trace_id" | jq '.data[0].spans | length')
+green "✓ trace $trace_id: $spans spans across $services"
+echo "  $JAEGER/trace/$trace_id"
+
+step "9. DLQ replay: gateway outage → DLQ → saga cancels → outage over → replay → late payment refunded"
+trap 'outage false 2>/dev/null || true' EXIT
+outage true
+parked=$(place_order "$(new_key)" cust-1 SKU-003 1 4200)
+wait_for "$parked" CANCELLED
+outage false
+listed=$(ops dlq list payment.commands | jq --arg k "$parked" '[.letters[] | select(.key == $k)] | length')
+((listed == 1)) && green "✓ ops-cli lists the parked ProcessPayment" || fail "expected 1 dead letter for $parked, got $listed"
+ops dlq replay payment.commands --key "$parked" | jq -c '{replayed: [.replayed[] | {type, key, replayCount}]}'
+deadline=$((SECONDS + TIMEOUT)) payment=""
+while ((SECONDS < deadline)); do
+  payment=$(curl -fsS "$PAYMENTS/payments/$parked" 2>/dev/null | jq -r '.data.status' || true)
+  [[ $payment == REFUNDED ]] && break
+  sleep 1
+done
+[[ $payment == REFUNDED ]] && green "✓ replayed payment charged late and refunded by the saga" || fail "payment is ${payment:-missing}"
+[[ $(curl -fsS "$ORDERS/orders/$parked" | jq -r '.data.status') == CANCELLED ]] && green "✓ order stays CANCELLED"
+ops dlq replay payment.commands --key "$parked" >/dev/null
+sleep 3
+docker compose logs payment-service 2>/dev/null | grep "$parked" | grep -q 'Duplicate message skipped' &&
+  green "✓ replaying twice is harmless (inbox dedupe)" || fail "second replay was not deduplicated"
 
 printf '\n'
 green "All scenarios passed."

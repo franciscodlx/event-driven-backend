@@ -2,7 +2,7 @@ import type { Consumer, IHeaders, Kafka } from 'kafkajs';
 import type { Logger } from 'pino';
 import type { MessageConsumer } from '../consumer/message-consumer.js';
 
-const decodeHeaders = (headers: IHeaders | undefined): Record<string, string> =>
+export const decodeHeaders = (headers: IHeaders | undefined): Record<string, string> =>
   Object.fromEntries(
     Object.entries(headers ?? {}).flatMap(([name, value]) => {
       const first = Array.isArray(value) ? value[0] : value;

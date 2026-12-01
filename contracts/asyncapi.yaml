@@ -71,6 +71,10 @@ components:
         properties:
           message-id: { type: string }
           message-type: { type: string }
+          traceparent: { type: string, description: 'W3C Trace Context (ADR-0005)' }
+          tracestate: { type: string }
+          replay-count: { type: string, description: 'Set by ops-cli when re-published from a DLQ (ADR-0006)' }
+          replayed-at: { type: string, format: date-time }
   messages:
     ReserveStock:
       traits: [{ $ref: '#/components/messageTraits/enveloped' }]

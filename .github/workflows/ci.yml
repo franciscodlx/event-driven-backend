@@ -1,0 +1,93 @@
+# Quality gate: static analysis + unit/feature tests per stack, then the full stack end-to-end.
+# Self-contained on purpose (the e2e job is specific to this repo). If the repo joins the CI hub
+# (ci/github-franciscodlx), the php/node jobs can be swapped for its reusable workflows.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  order-service:
+    name: order-service (Laravel)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/order-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: rdkafka, pdo_sqlite
+          coverage: none
+      - name: Cache Composer
+        uses: actions/cache@v4
+        with:
+          path: ~/.composer/cache/files
+          key: composer-${{ hashFiles('services/order-service/composer.lock') }}
+      - run: composer install --no-interaction --no-progress --prefer-dist
+      - run: cp .env.example .env && php artisan key:generate
+      - name: Pint
+        run: vendor/bin/pint --test
+      - name: PHPStan (level 8)
+        run: vendor/bin/phpstan analyse --no-progress --memory-limit=1G
+      - name: PHPUnit
+        run: php artisan test
+
+  node:
+    name: payment/inventory/ops-cli (Node)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: services/node/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: services/node/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: ESLint
+        run: pnpm lint
+      - name: Vitest
+        run: pnpm test
+
+  e2e:
+    name: end-to-end (Kafka + Postgres + all services)
+    needs: [order-service, node]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the stack
+        run: |
+          docker compose up -d --build
+          docker compose --profile tools build ops-cli
+      - name: Wait until the HTTP services are ready
+        run: |
+          for url in http://localhost:8181/up http://localhost:8182/ready http://localhost:8183/ready; do
+            timeout 180 bash -c "until curl -fsS $url >/dev/null; do sleep 2; done" || { echo "$url never became ready"; exit 1; }
+          done
+      - name: Scenarios
+        run: ./scripts/e2e.sh
+      - name: Service logs
+        if: failure()
+        run: docker compose logs --no-color --tail=300
+      - name: Tear down
+        if: always()
+        run: docker compose down -v

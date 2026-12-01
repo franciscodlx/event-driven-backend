@@ -11,6 +11,9 @@ use Messaging\Message;
 use Messaging\RetryPolicy;
 use Messaging\Support\Sleeper;
 use Messaging\Support\TransactionManager;
+use Messaging\Tracing\MessageTracing;
+use OpenTelemetry\API\Trace\SpanInterface;
+use OpenTelemetry\API\Trace\StatusCode;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -22,6 +25,9 @@ use Throwable;
  * Retries are blocking (in-place) on purpose: the partition is not advanced until the message is
  * either processed or parked, which preserves per-aggregate ordering. They are bounded by the
  * retry policy so a poison message cannot stall the partition forever.
+ *
+ * Processing runs inside a CONSUMER span that continues the producer's trace; it is the active span
+ * while the handler runs, so messages the handler writes to the outbox join the same trace.
  */
 final readonly class MessageConsumer
 {
@@ -34,14 +40,35 @@ final readonly class MessageConsumer
         private DeadLetterQueue $deadLetters,
         private Sleeper $sleeper,
         private LoggerInterface $logger,
+        private ?MessageTracing $tracing = null,
     ) {}
 
     public function process(ConsumedMessage $raw): ProcessingOutcome
     {
+        $span = ($this->tracing ?? MessageTracing::disabled())->startProcess($raw, $this->consumerName);
+        $scope = $span->activate();
+        try {
+            $outcome = $this->processWithin($span, $raw);
+            $span->setAttribute('edb.processing.outcome', $outcome->value);
+
+            return $outcome;
+        } catch (Throwable $e) {
+            $span->recordException($e);
+            $span->setStatus(StatusCode::STATUS_ERROR, $e->getMessage());
+
+            throw $e;
+        } finally {
+            $scope->detach();
+            $span->end();
+        }
+    }
+
+    private function processWithin(SpanInterface $span, ConsumedMessage $raw): ProcessingOutcome
+    {
         try {
             $message = Message::fromJson($raw->body);
         } catch (MalformedMessage $e) {
-            return $this->deadLetter($raw, $e, 1, $raw->logContext());
+            return $this->deadLetter($span, $raw, $e, 1, $raw->logContext());
         }
 
         $context = $message->logContext() + $raw->logContext();
@@ -70,10 +97,11 @@ final readonly class MessageConsumer
                 return $outcome;
             } catch (Throwable $e) {
                 if ($e instanceof NonRetryable || ! $this->retryPolicy->canRetry($attempt)) {
-                    return $this->deadLetter($raw, $e, $attempt, $context);
+                    return $this->deadLetter($span, $raw, $e, $attempt, $context);
                 }
 
                 $delayMs = $this->retryPolicy->delayMs($attempt);
+                $span->addEvent('retry', ['attempt' => $attempt, 'retryInMs' => $delayMs, 'error' => $e->getMessage()]);
                 $this->logger->warning('Message handling failed; retrying', $context + [
                     'attempt' => $attempt,
                     'retryInMs' => $delayMs,
@@ -87,8 +115,10 @@ final readonly class MessageConsumer
     /**
      * @param  array<string, mixed>  $context
      */
-    private function deadLetter(ConsumedMessage $raw, Throwable $reason, int $attempts, array $context): ProcessingOutcome
+    private function deadLetter(SpanInterface $span, ConsumedMessage $raw, Throwable $reason, int $attempts, array $context): ProcessingOutcome
     {
+        $span->recordException($reason, ['attempts' => $attempts]);
+        $span->setStatus(StatusCode::STATUS_ERROR, 'dead-lettered: '.$reason->getMessage());
         $this->deadLetters->park($raw, $reason, $attempts);
         $this->logger->error('Message sent to dead-letter topic', $context + [
             'attempts' => $attempts,

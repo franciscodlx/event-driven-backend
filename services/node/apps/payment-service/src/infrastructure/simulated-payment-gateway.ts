@@ -18,10 +18,13 @@ export interface SimulatedGatewayOptions {
  * Scenario triggers (customerId):
  *   - cust-flaky         → transient failures, then success   (retries with backoff)
  *   - cust-gateway-down  → always unavailable                  (DLQ → saga timeout → compensation)
+ * Plus a global outage switch (`setOutage`), exposed over HTTP in dev to exercise DLQ replay:
+ * fail while it is on, then replay the parked commands once it is off.
  */
 export class SimulatedPaymentGateway implements PaymentGateway {
   private readonly charges = new Map<string, ChargeResult>();
   private readonly attempts = new Map<string, number>();
+  private outage = false;
 
   constructor(
     private readonly options: SimulatedGatewayOptions,
@@ -32,6 +35,7 @@ export class SimulatedPaymentGateway implements PaymentGateway {
     const previous = this.charges.get(request.idempotencyKey);
     if (previous) return previous;
 
+    if (this.outage) throw new GatewayUnavailableError('payment provider outage (simulated)');
     if (request.customerId === 'cust-gateway-down') throw new GatewayUnavailableError('payment provider unavailable');
 
     if (request.customerId === 'cust-flaky') {
@@ -48,6 +52,14 @@ export class SimulatedPaymentGateway implements PaymentGateway {
         : { status: 'approved', transactionId: `txn_${this.ids.generate()}` };
     this.charges.set(request.idempotencyKey, result);
     return result;
+  }
+
+  get isInOutage(): boolean {
+    return this.outage;
+  }
+
+  setOutage(enabled: boolean): void {
+    this.outage = enabled;
   }
 
   async refund(): Promise<void> {

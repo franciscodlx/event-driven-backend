@@ -12,6 +12,7 @@ use Messaging\Outbox\Outbox;
 use Messaging\Outbox\OutboxRecord;
 use Messaging\Outbox\OutboxStore;
 use Messaging\Support\Clock;
+use Messaging\Tracing\MessageTracing;
 
 final readonly class DatabaseOutbox implements Outbox, OutboxStore
 {
@@ -29,11 +30,13 @@ final readonly class DatabaseOutbox implements Outbox, OutboxStore
     public function __construct(
         private Connection $db,
         private Clock $clock,
+        private MessageTracing $tracing,
     ) {}
 
     public function add(string $topic, Message $message): void
     {
         $now = DbTime::format($this->clock->now());
+        $traceContext = $this->tracing->captureContext();
 
         $this->db->table(self::TABLE)->insert([
             'id' => $message->id,
@@ -41,6 +44,7 @@ final readonly class DatabaseOutbox implements Outbox, OutboxStore
             'message_key' => $message->aggregateId,
             'type' => $message->type,
             'payload' => $message->toJson(),
+            'trace_context' => $traceContext === [] ? null : json_encode($traceContext, JSON_THROW_ON_ERROR),
             'status' => self::PENDING,
             'attempts' => 0,
             'available_at' => $now,
@@ -99,7 +103,7 @@ final readonly class DatabaseOutbox implements Outbox, OutboxStore
         $now = DbTime::format($this->clock->now());
 
         return array_values($this->db->table(self::TABLE.' as o')
-            ->select(['o.sequence', 'o.id', 'o.topic', 'o.message_key', 'o.type', 'o.payload', 'o.attempts'])
+            ->select(['o.sequence', 'o.id', 'o.topic', 'o.message_key', 'o.type', 'o.payload', 'o.trace_context', 'o.attempts'])
             ->where('o.status', self::PENDING)
             ->where('o.available_at', '<=', $now)
             // Do not overtake an earlier message of the same key that is waiting for a retry.
@@ -120,8 +124,19 @@ final readonly class DatabaseOutbox implements Outbox, OutboxStore
                 type: (string) $row->type,
                 payload: (string) $row->payload,
                 attempts: (int) $row->attempts,
+                traceContext: self::decodeTraceContext($row->trace_context),
             ))
             ->all());
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private static function decodeTraceContext(mixed $json): array
+    {
+        $decoded = is_string($json) ? json_decode($json, true) : null;
+
+        return is_array($decoded) ? array_map('strval', array_filter($decoded, 'is_scalar')) : [];
     }
 
     private function acquireRelayLock(): bool

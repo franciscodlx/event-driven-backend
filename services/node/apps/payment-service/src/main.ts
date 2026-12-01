@@ -51,11 +51,12 @@ async function main(): Promise<void> {
   const producer = new KafkaProducer(kafka);
   await producer.connect();
 
+  const gateway = new SimulatedPaymentGateway(
+    { approvalLimitCents: config.PAYMENT_APPROVAL_LIMIT_CENTS, flakyFailures: config.PAYMENT_FLAKY_FAILURES },
+    uuidV7Generator,
+  );
   const deps = {
-    gateway: new SimulatedPaymentGateway(
-      { approvalLimitCents: config.PAYMENT_APPROVAL_LIMIT_CENTS, flakyFailures: config.PAYMENT_FLAKY_FAILURES },
-      uuidV7Generator,
-    ),
+    gateway,
     repository: (db: Queryable) => new PgPaymentRepository(db),
     messages: new MessageFactory(SERVICE, uuidV7Generator, clock),
     ids: uuidV7Generator,
@@ -94,7 +95,7 @@ async function main(): Promise<void> {
     { pollIntervalMs: config.OUTBOX_POLL_INTERVAL_MS },
   );
 
-  const http = buildHttpServer(pool);
+  const http = buildHttpServer(pool, config.SIMULATOR_CONTROLS ? { simulator: gateway } : {});
   await http.listen({ host: '0.0.0.0', port: config.HTTP_PORT });
   relay.start();
   await consumer.start();

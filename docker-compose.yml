@@ -1,9 +1,22 @@
 name: event-driven-backend
 
+# OpenTelemetry → Jaeger (OTLP/HTTP). Same variables for PHP and Node; only the service name differs.
+x-otel-env: &otel-env
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+  OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+  OTEL_TRACES_EXPORTER: otlp
+  OTEL_METRICS_EXPORTER: none
+  OTEL_LOGS_EXPORTER: none
+  OTEL_PROPAGATORS: tracecontext,baggage
+  OTEL_SDK_DISABLED: ${OTEL_SDK_DISABLED:-false}
+
 x-order-service: &order-service
   build: ./services/order-service
   image: edb/order-service:local
   environment: &order-env
+    <<: *otel-env
+    OTEL_PHP_AUTOLOAD_ENABLED: "true"
+    OTEL_SERVICE_NAME: order-service
     APP_NAME: order-service
     APP_ENV: local
     APP_DEBUG: "false"
@@ -81,6 +94,10 @@ services:
       kafka: { condition: service_healthy }
     restart: "no"
 
+  jaeger:
+    image: jaegertracing/jaeger:2.12.0
+    ports: ["127.0.0.1:8186:16686"]   # UI; OTLP (4317/4318) stays on the internal network
+
   kafka-ui:
     image: kafbat/kafka-ui:v1.3.0
     environment:
@@ -105,11 +122,17 @@ services:
 
   order-relay:
     <<: *order-service
+    environment:
+      <<: *order-env
+      OTEL_RESOURCE_ATTRIBUTES: edb.process=outbox-relay
     command: ["php", "artisan", "outbox:relay"]
     healthcheck: { disable: true }
 
   order-consumer:
     <<: *order-service
+    environment:
+      <<: *order-env
+      OTEL_RESOURCE_ATTRIBUTES: edb.process=consumer
     command: ["php", "artisan", "messaging:consume"]
     healthcheck: { disable: true }
 
@@ -124,10 +147,13 @@ services:
     build: { context: ./services/node, args: { SERVICE: payment-service } }
     image: edb/payment-service:local
     environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: payment-service
       DATABASE_URL: postgres://payments:payments@postgres:5432/payments
       KAFKA_BROKERS: kafka:9092
       PAYMENT_APPROVAL_LIMIT_CENTS: 1000000
       PAYMENT_FLAKY_FAILURES: 2
+      SIMULATOR_CONTROLS: "true"   # dev only: PUT /simulator/outage
     ports: ["127.0.0.1:8182:8080"]
 
   inventory-service:
@@ -135,9 +161,25 @@ services:
     build: { context: ./services/node, args: { SERVICE: inventory-service } }
     image: edb/inventory-service:local
     environment:
+      <<: *otel-env
+      OTEL_SERVICE_NAME: inventory-service
       DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
       KAFKA_BROKERS: kafka:9092
     ports: ["127.0.0.1:8183:8080"]
+
+  # ---------------------------------------------------------------- tools (docker compose run --rm ops-cli …)
+  ops-cli:
+    build: { context: ./services/node, args: { SERVICE: ops-cli } }
+    image: edb/ops-cli:local
+    profiles: [tools]
+    environment:
+      KAFKA_BROKERS: kafka:9092
+    entrypoint: ["node", "dist/main.js"]
+    command: ["--help"]
+    healthcheck: { disable: true }
+    restart: "no"
+    depends_on:
+      kafka: { condition: service_healthy }
 
 volumes:
   pgdata:

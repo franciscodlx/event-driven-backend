@@ -30,6 +30,7 @@ use Messaging\Support\SystemClock;
 use Messaging\Support\SystemSleeper;
 use Messaging\Support\TransactionManager;
 use Messaging\Support\UuidV7Generator;
+use Messaging\Tracing\MessageTracing;
 use Messaging\Transport\Producer;
 use Psr\Log\LoggerInterface;
 
@@ -44,6 +45,9 @@ final class MessagingServiceProvider extends ServiceProvider
         $this->app->singleton(Clock::class, SystemClock::class);
         $this->app->singleton(IdGenerator::class, UuidV7Generator::class);
         $this->app->singleton(Sleeper::class, SystemSleeper::class);
+        // Resolves the globals lazily: the OpenTelemetry SDK (if enabled through OTEL_* env vars)
+        // registers itself during composer autoload, before any service is built.
+        $this->app->singleton(MessageTracing::class, fn () => MessageTracing::fromGlobals());
         $this->app->singleton(TransactionManager::class, fn (Application $app) => new DatabaseTransactionManager($app->make(ConnectionInterface::class)));
 
         $this->app->singleton(MessageFactory::class, fn (Application $app) => new MessageFactory(
@@ -55,6 +59,7 @@ final class MessagingServiceProvider extends ServiceProvider
         $this->app->singleton(DatabaseOutbox::class, fn (Application $app) => new DatabaseOutbox(
             $app->make('db')->connection(),
             $app->make(Clock::class),
+            $app->make(MessageTracing::class),
         ));
         $this->app->alias(DatabaseOutbox::class, Outbox::class);
         $this->app->alias(DatabaseOutbox::class, OutboxStore::class);
@@ -77,6 +82,7 @@ final class MessagingServiceProvider extends ServiceProvider
             $app->make(Clock::class),
             $app->make(LoggerInterface::class),
             (int) config('messaging.outbox.batch_size'),
+            $app->make(MessageTracing::class),
         ));
 
         $this->app->singleton(HandlerMap::class);
@@ -96,6 +102,7 @@ final class MessagingServiceProvider extends ServiceProvider
             $app->make(DeadLetterQueue::class),
             $app->make(Sleeper::class),
             $app->make(LoggerInterface::class),
+            $app->make(MessageTracing::class),
         ));
 
         $this->app->singleton(KafkaConsumerLoop::class, fn (Application $app) => new KafkaConsumerLoop(
@@ -103,6 +110,7 @@ final class MessagingServiceProvider extends ServiceProvider
             (string) config('messaging.consumer.name'),
             $app->make(MessageConsumer::class),
             $app->make(LoggerInterface::class),
+            $app->make(MessageTracing::class),
         ));
     }
 

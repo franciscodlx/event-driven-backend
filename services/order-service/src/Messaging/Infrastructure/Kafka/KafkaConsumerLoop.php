@@ -7,6 +7,7 @@ namespace Messaging\Infrastructure\Kafka;
 use Closure;
 use Messaging\Consumer\ConsumedMessage;
 use Messaging\Consumer\MessageConsumer;
+use Messaging\Tracing\MessageTracing;
 use Psr\Log\LoggerInterface;
 use RdKafka\KafkaConsumer;
 use RdKafka\Message as RdKafkaMessage;
@@ -25,6 +26,7 @@ final readonly class KafkaConsumerLoop
         private string $groupId,
         private MessageConsumer $consumer,
         private LoggerInterface $logger,
+        private MessageTracing $tracing,
         private int $pollTimeoutMs = 1000,
     ) {}
 
@@ -50,11 +52,13 @@ final readonly class KafkaConsumerLoop
 
                 match ($record->err) {
                     RD_KAFKA_RESP_ERR_NO_ERROR => $this->handle($kafka, $record),
-                    RD_KAFKA_RESP_ERR__TIMED_OUT, RD_KAFKA_RESP_ERR__PARTITION_EOF => null,
+                    // Idle: export buffered spans now instead of waiting for the next busy period.
+                    RD_KAFKA_RESP_ERR__TIMED_OUT, RD_KAFKA_RESP_ERR__PARTITION_EOF => $this->tracing->flush(),
                     default => $this->logger->error('Kafka consume error', ['error' => $record->errstr(), 'code' => $record->err]),
                 };
             }
         } finally {
+            $this->tracing->flush();
             $kafka->close();
             $this->logger->info('Kafka consumer stopped', ['group' => $this->groupId]);
         }

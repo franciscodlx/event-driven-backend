@@ -29,6 +29,17 @@ que traduce su dominio a este contrato y lo valida al recibirlo:
 - **`id`** (UUIDv7) es la clave de deduplicación del inbox de cada consumidor.
 - **`correlationId`** identifica la saga completa; **`causationId`** encadena causa → efecto (trazabilidad sin APM).
 
+## Cabeceras Kafka
+
+| Cabecera | Quién la pone | Uso |
+|---|---|---|
+| `message-id`, `message-type` | relay del outbox | ruteo/diagnóstico sin decodificar el body |
+| `traceparent`, `tracestate` | relay del outbox (W3C Trace Context) | continuar la traza distribuida (ADR-0005) |
+| `dlq-original-topic`, `dlq-original-partition`, `dlq-original-offset`, `dlq-consumer`, `dlq-attempts`, `dlq-error-class`, `dlq-error-message`, `dlq-failed-at` | `ProducerDeadLetterQueue` | diagnóstico en `<topic>.dlq` |
+| `replay-count`, `replayed-at` | `ops-cli dlq replay` | auditoría de reprocesamientos (ADR-0006) |
+
+Las cabeceras son metadatos de transporte: ningún handler de negocio depende de ellas.
+
 ## Reglas de evolución
 
 1. Cambios **compatibles** (agregar campos opcionales) no suben `version`. Los consumidores ignoran campos desconocidos.

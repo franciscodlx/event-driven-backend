@@ -68,8 +68,22 @@ Cliente        order-service                Kafka              inventory        
 | Consistencia eventual acotada | Timeouts de saga + compensaciones reintentadas |
 
 ## Observabilidad
-- Logs JSON en ambos stacks con `messageId`, `correlationId` (= orderId) y `causationId` → se reconstruye
-  la cadena completa de un pedido con un `grep` del orderId.
+- **Trazas distribuidas** (OpenTelemetry → Jaeger en http://localhost:8186): el `traceparent` se guarda con la fila
+  del outbox y viaja en las cabeceras Kafka, así un pedido es una sola traza a través de los 3 servicios
+  ([ADR-0005](adr/0005-distributed-tracing.md)). `X-Trace-Id` en cada respuesta HTTP.
+
+  ```
+  order-service      POST /api/orders
+  order-service       └ send inventory.commands
+  inventory-service     └ process inventory.commands   (+ pg.query BEGIN/INSERT inbox/…/COMMIT)
+  inventory-service       └ send inventory.events
+  order-service             └ process inventory.events   (saga: AWAITING_STOCK → AWAITING_PAYMENT)
+  order-service               └ send payment.commands
+  payment-service               └ process payment.commands
+  payment-service                 └ send payment.events
+  order-service                     └ process payment.events   (saga: → COMPLETED)
+  ```
+- Logs JSON en ambos stacks con `traceId`/`spanId`, `messageId`, `correlationId` (= orderId) y `causationId`.
 - `X-Request-Id` en HTTP; historial de la saga en `GET /api/orders/{id}`.
 - Kafka UI en http://localhost:8190 para tópicos, DLQs y lag de consumer groups.
-- Siguiente paso natural: OpenTelemetry propagando `traceparent` en las cabeceras Kafka.
+- DLQ inspeccionable y reprocesable con `ops-cli` ([ADR-0006](adr/0006-dlq-replay.md)).

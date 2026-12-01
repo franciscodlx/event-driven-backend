@@ -1,9 +1,11 @@
+import type { Span } from '@opentelemetry/api';
 import type { Logger } from 'pino';
 import { decodeMessage, logContextOf, type Message } from '../envelope.js';
 import { errorMessage, MalformedMessageError, NonRetryableError } from '../errors.js';
 import type { Inbox } from '../inbox/inbox.js';
 import type { RetryPolicy } from '../retry-policy.js';
 import { sleep, type Sleeper } from '../support.js';
+import { markFailed, MessageTracing } from '../tracing.js';
 import type { DeadLetterQueue } from './dead-letter-queue.js';
 import type { HandlerMap } from './handler-map.js';
 import { logContextOfRecord, type ConsumedMessage, type ProcessingOutcome, type TransactionRunner } from './types.js';
@@ -17,6 +19,7 @@ export interface MessageConsumerDeps {
   deadLetters: DeadLetterQueue;
   logger: Logger;
   sleeper?: Sleeper;
+  tracing?: MessageTracing;
 }
 
 /**
@@ -25,25 +28,39 @@ export interface MessageConsumerDeps {
  *
  * Retries are blocking on purpose: the partition does not advance until the message is processed
  * or parked, which preserves per-aggregate ordering; the retry policy bounds the stall.
+ *
+ * Processing runs inside a CONSUMER span continuing the producer's trace; it is active while the
+ * handler runs, so messages written to the outbox join the same trace.
  */
 export class MessageConsumer {
   private readonly sleeper: Sleeper;
+  private readonly tracing: MessageTracing;
 
   constructor(private readonly deps: MessageConsumerDeps) {
     this.sleeper = deps.sleeper ?? sleep;
+    this.tracing = deps.tracing ?? new MessageTracing();
   }
 
   /** `beforeRetry` lets the transport keep the group session alive (heartbeats) while waiting. */
-  async process(
+  process(raw: ConsumedMessage, beforeRetry: () => Promise<void> = async () => undefined): Promise<ProcessingOutcome> {
+    return this.tracing.process(raw, this.deps.consumerName, async (span) => {
+      const outcome = await this.processWithin(span, raw, beforeRetry);
+      span.setAttribute('edb.processing.outcome', outcome);
+      return outcome;
+    });
+  }
+
+  private async processWithin(
+    span: Span,
     raw: ConsumedMessage,
-    beforeRetry: () => Promise<void> = async () => undefined,
+    beforeRetry: () => Promise<void>,
   ): Promise<ProcessingOutcome> {
     const { handlers, logger } = this.deps;
     let message: Message;
     try {
       message = decodeMessage(raw.body);
     } catch (error) {
-      if (error instanceof MalformedMessageError) return this.deadLetter(raw, error, 1, logContextOfRecord(raw));
+      if (error instanceof MalformedMessageError) return this.deadLetter(span, raw, error, 1, logContextOfRecord(raw));
       throw error;
     }
 
@@ -69,9 +86,10 @@ export class MessageConsumer {
         return outcome;
       } catch (error) {
         if (error instanceof NonRetryableError || !this.deps.retryPolicy.canRetry(attempt)) {
-          return this.deadLetter(raw, error, attempt, context);
+          return this.deadLetter(span, raw, error, attempt, context);
         }
         const retryInMs = this.deps.retryPolicy.delayMs(attempt);
+        span.addEvent('retry', { attempt, retryInMs, error: errorMessage(error) });
         logger.warn(
           { ...context, attempt, retryInMs, error: errorMessage(error) },
           'Message handling failed; retrying',
@@ -83,11 +101,13 @@ export class MessageConsumer {
   }
 
   private async deadLetter(
+    span: Span,
     raw: ConsumedMessage,
     reason: unknown,
     attempts: number,
     context: Record<string, unknown>,
   ): Promise<ProcessingOutcome> {
+    markFailed(span, reason, `dead-lettered: ${errorMessage(reason)}`);
     await this.deps.deadLetters.park(raw, reason, attempts);
     this.deps.logger.error({ ...context, attempts, error: errorMessage(reason) }, 'Message sent to dead-letter topic');
     return 'dead_lettered';

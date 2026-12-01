@@ -6,7 +6,9 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 ## Comandos
 - `make up` / `make down` / `make reset` · `make e2e` (stack levantado) · `make test` · `make lint`
 - PHP: `cd services/order-service && php artisan test` · `vendor/bin/phpstan analyse` (nivel 8) · `vendor/bin/pint`
-- Node: `cd services/node && pnpm test` · `pnpm typecheck` · `pnpm lint` (tests usan fuentes vía alias, sin build)
+- Node: `cd services/node && pnpm test` · `pnpm typecheck` (compila `packages/*` primero) · `pnpm lint`
+- DLQ: `make dlq-list TOPIC=…` · `make dlq-replay TOPIC=… ARGS="--key <orderId>"` · `make outage ON=true|false`
+- CI: `.github/workflows/ci.yml` (php · node · e2e)
 
 ## Reglas de diseño (no romper)
 - Todo mensaje saliente va por **outbox** dentro de la transacción de negocio. Nunca publicar directo a Kafka
@@ -17,7 +19,11 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - El contrato vive en `contracts/asyncapi.yaml`; al cambiar un mensaje actualizar ambos lados
   (`Ordering\Application\Contract`, `apps/*/src/application/contract.ts`).
 - Compresión Kafka **gzip** (KafkaJS no soporta LZ4/zstd sin plugins); key = orderId.
-- Los kits `src/Messaging` (PHP) y `packages/messaging` (TS) deben mantenerse equivalentes (ver ADR-0004).
+- Los kits `src/Messaging` (PHP) y `packages/messaging` (TS) deben mantenerse equivalentes (ver ADR-0004),
+  incluido `MessageTracing` (ADR-0005): los kits usan sólo la API de OpenTelemetry; el SDK lo cargan los procesos
+  (`OTEL_PHP_AUTOLOAD_ENABLED`, `node --import @edb/telemetry/register`).
+- La DLQ no se modifica: se reprocesa con `ops-cli` (`make dlq-replay`), que conserva id/key/bytes (ADR-0006).
+- `SIMULATOR_CONTROLS` (PUT /simulator/outage) es sólo para desarrollo/e2e.
 
 ## Puertos locales
-8181 order-api · 8182 payment · 8183 inventory · 8190 kafka-ui · 29092 kafka · 55432 postgres
+8181 order-api · 8182 payment · 8183 inventory · 8186 jaeger · 8190 kafka-ui · 29092 kafka · 55432 postgres

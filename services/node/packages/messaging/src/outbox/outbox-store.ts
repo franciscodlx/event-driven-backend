@@ -10,6 +10,8 @@ export interface OutboxRecord {
   readonly type: string;
   readonly payload: string;
   readonly attempts: number;
+  /** W3C trace context captured when the row was written (empty if there was no active span). */
+  readonly traceContext?: Readonly<Record<string, string>>;
 }
 
 export interface BatchSession {
@@ -51,7 +53,8 @@ export class PgOutboxStore implements OutboxStore {
 
       const now = this.clock.now();
       const { rows } = await client.query<OutboxRecord>(
-        `SELECT o.sequence::text AS sequence, o.id, o.topic, o.message_key AS key, o.type, o.payload::text AS payload, o.attempts
+        `SELECT o.sequence::text AS sequence, o.id, o.topic, o.message_key AS key, o.type, o.payload::text AS payload, o.attempts,
+                COALESCE(o.trace_context, '{}'::jsonb) AS "traceContext"
            FROM outbox_messages o
           WHERE o.status = 'pending' AND o.available_at <= $1
             -- never overtake an earlier message of the same key that is waiting for a retry

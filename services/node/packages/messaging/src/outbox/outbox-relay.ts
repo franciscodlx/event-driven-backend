@@ -1,23 +1,29 @@
+import type { Span } from '@opentelemetry/api';
 import type { Logger } from 'pino';
 import type { RetryPolicy } from '../retry-policy.js';
 import { sleep, type Clock, type Sleeper } from '../support.js';
+import { markFailed, MessageTracing } from '../tracing.js';
 import type { Producer } from '../transport/producer.js';
 import type { BatchSession, OutboxRecord, OutboxStore } from './outbox-store.js';
 
 export interface OutboxRelayOptions {
   batchSize?: number;
   pollIntervalMs?: number;
+  tracing?: MessageTracing;
 }
 
 /**
  * Forwards committed outbox rows to the broker (at-least-once). A crash between broker ack and
  * "mark published" re-sends the message; consumers deduplicate through their inbox.
+ * Each record is sent under a PRODUCER span continuing the trace stored with the row; that span's
+ * context travels to the consumer in the Kafka headers.
  */
 export class OutboxRelay {
   private running = false;
   private loop: Promise<void> | undefined;
   private readonly batchSize: number;
   private readonly pollIntervalMs: number;
+  private readonly tracing: MessageTracing;
 
   constructor(
     private readonly store: OutboxStore,
@@ -30,6 +36,7 @@ export class OutboxRelay {
   ) {
     this.batchSize = options.batchSize ?? 100;
     this.pollIntervalMs = options.pollIntervalMs ?? 200;
+    this.tracing = options.tracing ?? new MessageTracing();
   }
 
   /** Publishes one batch. Resolves to the number of messages delivered. */
@@ -37,20 +44,30 @@ export class OutboxRelay {
     let delivered = 0;
     await this.store.processBatch(this.batchSize, async (records, session) => {
       if (records.length === 0) return;
+      const spans = new Map<string, Span>(records.map((r) => [r.id, this.tracing.startSend(r)]));
       const failures = await this.producer.send(
         records.map((r) => ({
           id: r.id,
           topic: r.topic,
           key: r.key,
           value: r.payload,
-          headers: { 'message-id': r.id, 'message-type': r.type },
+          headers: {
+            'message-id': r.id,
+            'message-type': r.type,
+            ...this.tracing.headersFor(spans.get(r.id) as Span),
+          },
         })),
       );
       const published: string[] = [];
       for (const record of records) {
         const error = failures.get(record.id);
+        const span = spans.get(record.id) as Span;
         if (error === undefined) published.push(record.id);
-        else await this.scheduleRetry(session, record, error);
+        else {
+          markFailed(span, error);
+          await this.scheduleRetry(session, record, error);
+        }
+        span.end();
       }
       await session.markPublished(published);
       delivered = published.length;

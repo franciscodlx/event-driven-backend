@@ -13,9 +13,13 @@
     "license": "MIT",
     "require": {
         "php": "^8.4",
+        "ext-rdkafka": "^6.0",
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0",
-        "ext-rdkafka": "^6.0"
+        "open-telemetry/api": "^1.13",
+        "open-telemetry/exporter-otlp": "^1.6",
+        "open-telemetry/sdk": "^1.18",
+        "open-telemetry/sem-conv": "^1.45"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",

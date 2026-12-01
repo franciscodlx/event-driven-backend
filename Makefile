@@ -10,7 +10,8 @@ help: ## Lista los comandos disponibles
 
 up: ## Construye y levanta todo el stack (Kafka, Postgres, servicios)
 	$(COMPOSE) up -d --build
-	@echo "order-api http://localhost:8181 · payment http://localhost:8182 · inventory http://localhost:8183 · kafka-ui http://localhost:8190"
+	$(COMPOSE) --profile tools build ops-cli
+	@echo "order-api http://localhost:8181 · payment http://localhost:8182 · inventory http://localhost:8183 · kafka-ui http://localhost:8190 · jaeger http://localhost:8186"
 
 down: ## Detiene el stack (conserva datos)
 	$(COMPOSE) down
@@ -50,9 +51,18 @@ dlq: ## Muestra los mensajes de todas las DLQ (con cabeceras de diagnóstico)
 	    --topic $$t.dlq --from-beginning --timeout-ms 3000 --property print.headers=true 2>/dev/null || true; \
 	done
 
+dlq-list: ## Lista una DLQ con ops-cli:  make dlq-list TOPIC=payment.commands
+	@$(COMPOSE) run --rm -T ops-cli dlq list $(TOPIC)
+
+dlq-replay: ## Reinyecta mensajes de una DLQ:  make dlq-replay TOPIC=payment.commands ARGS="--key <orderId>"
+	@$(COMPOSE) run --rm -T ops-cli dlq replay $(TOPIC) $(ARGS)
+
+outage: ## Simula caída de la pasarela de pago:  make outage ON=true|false
+	@curl -fsS -X PUT http://localhost:8182/simulator/outage -H 'Content-Type: application/json' -d '{"enabled":$(ON)}'; echo
+
 outbox: ## Estado del outbox de cada servicio
 	@$(COMPOSE) exec -T postgres psql -U orders -d orders -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 	@$(COMPOSE) exec -T postgres psql -U payments -d payments -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 	@$(COMPOSE) exec -T postgres psql -U inventory -d inventory -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 
-.PHONY: help up down reset ps logs e2e test test-php test-node lint install dlq outbox
+.PHONY: help up down reset ps logs e2e test test-php test-node lint install dlq dlq-list dlq-replay outage outbox

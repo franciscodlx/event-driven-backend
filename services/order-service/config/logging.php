@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Logging\AddTraceContext;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
@@ -112,7 +113,7 @@ return [
                 'stream' => 'php://stderr',
             ],
             'formatter' => env('LOG_STDERR_FORMATTER'),
-            'processors' => [PsrLogMessageProcessor::class],
+            'processors' => [PsrLogMessageProcessor::class, AddTraceContext::class],
         ],
 
         'syslog' => [
