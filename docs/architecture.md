@@ -66,6 +66,7 @@ Cliente        order-service                Kafka              inventory        
 | Orden por pedido | key = orderId, reintento bloqueante, relay no adelanta keys con reintento pendiente |
 | Sin pérdida ante mensajes venenosos | DLQ con bytes originales; si la DLQ falla, crash sin commit |
 | Consistencia eventual acotada | Timeouts de saga + compensaciones reintentadas |
+| Contratos compatibles entre servicios | JSON Schema por versión + contract tests de productor/consumidor; upcasters para versiones viejas ([ADR-0008](adr/0008-contract-testing-and-versioning.md)) |
 
 ## Observabilidad
 - **Trazas distribuidas** (OpenTelemetry → collector → Jaeger en http://localhost:8186): el `traceparent` se guarda con la fila

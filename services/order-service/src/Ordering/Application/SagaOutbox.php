@@ -39,8 +39,8 @@ final readonly class SagaOutbox
     public function store(array $commands, array $events, ?Message $causedBy = null): void
     {
         foreach ($commands as $command) {
-            [$topic, $type, $payload] = $this->translateCommand($command);
-            $this->outbox->add($topic, $this->messages->create($type, $command->orderId()->value, $payload, $causedBy));
+            [$topic, $type, $payload, $version] = $this->translateCommand($command);
+            $this->outbox->add($topic, $this->messages->create($type, $command->orderId()->value, $payload, $causedBy, version: $version));
         }
 
         foreach ($events as $event) {
@@ -50,7 +50,7 @@ final readonly class SagaOutbox
     }
 
     /**
-     * @return array{string, string, array<string, mixed>}
+     * @return array{string, string, array<string, mixed>, int} topic, type, payload, contract version
      */
     private function translateCommand(SagaCommand $command): array
     {
@@ -60,21 +60,21 @@ final readonly class SagaOutbox
             $command instanceof ReserveStock => [Topics::INVENTORY_COMMANDS, MessageTypes::RESERVE_STOCK, [
                 'orderId' => $orderId,
                 'items' => array_map(static fn (OrderItem $i) => ['sku' => $i->sku, 'quantity' => $i->quantity], $command->items),
-            ]],
+            ], 1],
             $command instanceof ReleaseStock => [Topics::INVENTORY_COMMANDS, MessageTypes::RELEASE_STOCK, [
                 'orderId' => $orderId,
                 'reason' => $command->reason,
-            ]],
+            ], 1],
+            // v2 (ADR-0008): money travels as one value object. payment-service still accepts v1 (upcaster).
             $command instanceof ProcessPayment => [Topics::PAYMENT_COMMANDS, MessageTypes::PROCESS_PAYMENT, [
                 'orderId' => $orderId,
                 'customerId' => $command->customerId,
-                'amountCents' => $command->amount->cents,
-                'currency' => $command->amount->currency,
-            ]],
+                'amount' => ['cents' => $command->amount->cents, 'currency' => $command->amount->currency],
+            ], 2],
             $command instanceof RefundPayment => [Topics::PAYMENT_COMMANDS, MessageTypes::REFUND_PAYMENT, [
                 'orderId' => $orderId,
                 'reason' => $command->reason,
-            ]],
+            ], 1],
             default => throw new \LogicException('Unmapped saga command '.$command::class),
         };
     }

@@ -113,3 +113,8 @@ GET http://localhost:8188/api/v1/query?query=edb_outbox_pending
 
 ### [Iteración 3] Dashboard provisionado en Grafana — UI: http://localhost:8187/d/edb-overview
 GET http://localhost:8187/api/dashboards/uid/edb-overview
+
+### [Iteración 4] El contrato de ProcessPayment v2 (JSON Schema) — fuente: contracts/schemas/
+# Para publicar sobres crudos usa: make inject TOPIC=payment.commands FILE=examples/messages/process-payment-v1.json
+# (reemplaza antes los REEMPLAZA-CON-*). Resultado del pago:
+GET {{payments}}/payments/{{orderId}}

@@ -6,6 +6,7 @@ namespace Messaging\Consumer;
 
 use Messaging\Exception\MalformedMessage;
 use Messaging\Exception\NonRetryable;
+use Messaging\Exception\UnsupportedMessageVersion;
 use Messaging\Inbox\Inbox;
 use Messaging\Message;
 use Messaging\Metrics\MessagingMetrics;
@@ -13,6 +14,7 @@ use Messaging\RetryPolicy;
 use Messaging\Support\Sleeper;
 use Messaging\Support\TransactionManager;
 use Messaging\Tracing\MessageTracing;
+use Messaging\Versioning\Upcasters;
 use OpenTelemetry\API\Trace\SpanInterface;
 use OpenTelemetry\API\Trace\StatusCode;
 use Psr\Log\LoggerInterface;
@@ -45,6 +47,7 @@ final readonly class MessageConsumer
         private LoggerInterface $logger,
         private ?MessageTracing $tracing = null,
         private ?MessagingMetrics $metrics = null,
+        private ?Upcasters $upcasters = null,
     ) {}
 
     public function process(ConsumedMessage $raw): ProcessingOutcome
@@ -75,6 +78,17 @@ final readonly class MessageConsumer
             $message = Message::fromJson($raw->body);
         } catch (MalformedMessage $e) {
             return $this->deadLetter($span, $raw, $e, 1, $raw->logContext());
+        }
+
+        $span->setAttribute('edb.message.version', $message->version);
+        try {
+            $received = $message->version;
+            $message = ($this->upcasters ?? new Upcasters)->upcast($message);
+            if ($message->version !== $received) {
+                $span->setAttribute('edb.message.upcasted_from', $received);
+            }
+        } catch (UnsupportedMessageVersion $e) {
+            return $this->deadLetter($span, $raw, $e, 1, $message->logContext() + $raw->logContext());
         }
 
         $context = $message->logContext() + $raw->logContext();

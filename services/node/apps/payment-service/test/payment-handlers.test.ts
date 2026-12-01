@@ -25,7 +25,7 @@ class InMemoryPayments implements PaymentRepository {
 
 const ORDER = '0190c5a4-7b7e-7000-8000-000000000001';
 const command = (customerId = 'cust-1', amountCents = 5_000) =>
-  testMessage('ProcessPayment', ORDER, { orderId: ORDER, customerId, amountCents, currency: 'MXN' });
+  testMessage('ProcessPayment', ORDER, { orderId: ORDER, customerId, amount: { cents: amountCents, currency: 'MXN' } });
 
 describe('payment handlers', () => {
   let payments: InMemoryPayments;

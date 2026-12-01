@@ -1,0 +1,23 @@
+{
+  "id": "01a22f4f-0002-7000-8000-000000000000",
+  "type": "OrderPlaced",
+  "version": 1,
+  "source": "order-service",
+  "occurredAt": "2026-12-01T10:00:00.000Z",
+  "aggregateId": "01a22f4d-f96f-7dae-ab2c-dce182a2cb18",
+  "correlationId": "01a22f4d-f96f-7dae-ab2c-dce182a2cb18",
+  "causationId": null,
+  "payload": {
+    "orderId": "01a22f4d-f96f-7dae-ab2c-dce182a2cb18",
+    "customerId": "cust-1",
+    "totalCents": 30000,
+    "currency": "MXN",
+    "items": [
+      {
+        "sku": "SKU-001",
+        "quantity": 2,
+        "unitPriceCents": 15000
+      }
+    ]
+  }
+}

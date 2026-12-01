@@ -74,11 +74,17 @@ export class MessageFactory {
     private readonly clock: Clock,
   ) {}
 
-  create<P extends object>(type: string, aggregateId: string, payload: P, causedBy?: Message<unknown>): Message<P> {
+  create<P extends object>(
+    type: string,
+    aggregateId: string,
+    payload: P,
+    causedBy?: Message<unknown>,
+    version = 1,
+  ): Message<P> {
     return {
       id: this.ids.generate(),
       type,
-      version: 1,
+      version,
       source: this.source,
       occurredAt: this.clock.now().toISOString(),
       aggregateId,

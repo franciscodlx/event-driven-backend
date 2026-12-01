@@ -1,0 +1,16 @@
+{
+  "id": "REEMPLAZA-CON-UUID",
+  "type": "ProcessPayment",
+  "version": 1,
+  "source": "order-service",
+  "occurredAt": "2026-12-01T10:00:00.000Z",
+  "aggregateId": "REEMPLAZA-CON-ORDER-ID",
+  "correlationId": "REEMPLAZA-CON-ORDER-ID",
+  "causationId": null,
+  "payload": {
+    "orderId": "REEMPLAZA-CON-ORDER-ID",
+    "customerId": "cust-1",
+    "amountCents": 30000,
+    "currency": "MXN"
+  }
+}

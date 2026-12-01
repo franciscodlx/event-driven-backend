@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/ProcessPayment.v1.schema.json",
+  "title": "ProcessPayment v1",
+  "description": "DEPRECADO: usar v2. Sigue aceptándose vía upcaster",
+  "x-producer": "order-service",
+  "x-topic": "payment.commands",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId",
+    "customerId",
+    "amountCents",
+    "currency"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "customerId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amountCents": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  },
+  "deprecated": true
+}

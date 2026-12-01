@@ -16,7 +16,7 @@ en **Laravel** y **Node.js** sobre **Kafka**.
 
 ```bash
 make up        # construye y levanta todo (≈1 min la primera vez)
-make e2e       # 10 escenarios end-to-end contra el stack real
+make e2e       # 11 escenarios end-to-end contra el stack real
 make down      # o `make reset` para borrar volúmenes
 ```
 
@@ -72,6 +72,8 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | Trazas distribuidas (OTel) | `src/Messaging/Tracing`, `app/Http/Middleware/TraceRequests.php` | `packages/messaging/src/tracing.ts`, `packages/telemetry` |
 | Replay de DLQ | — | `packages/messaging/src/dlq`, `apps/ops-cli` |
 | Métricas (OTel) | `src/Messaging/Metrics`, `src/Messaging/Telemetry`, `Ordering/Infrastructure/Telemetry` | `packages/messaging/src/metrics.ts` |
+| Contratos (JSON Schema) + contract tests | `tests/Contract`, `tests/Support/Contracts.php` | `test-support/`, `apps/*/test/contract.test.ts` |
+| Versionado (upcasters) | `src/Messaging/Versioning` | `packages/messaging/src/upcasters.ts` |
 | Alertas + runbooks | `infra/prometheus/alerts.yml` (+ tests), [`docs/runbooks.md`](docs/runbooks.md) | ← compartidas |
 
 Diseño y decisiones: [`docs/architecture.md`](docs/architecture.md) · ADRs en [`docs/adr/`](docs/adr) ·
@@ -81,7 +83,7 @@ contrato en [`contracts/asyncapi.yaml`](contracts/asyncapi.yaml).
 ## Estructura
 
 ```
-contracts/                 AsyncAPI 3 + reglas de evolución del envelope
+contracts/                 JSON Schema por mensaje/versión, ejemplos canónicos, AsyncAPI 3 y reglas de evolución
 docs/                      arquitectura, ADRs y runbooks de alertas
 infra/                     init de Postgres (DB por servicio) y creación de tópicos/DLQ
   otel-collector/          pipeline de telemetría (traces → Jaeger, metrics → Prometheus)
@@ -104,7 +106,8 @@ services/node/             monorepo pnpm
 ## Calidad
 
 ```bash
-make test         # PHPUnit (52) + Vitest (45)
+make test         # PHPUnit (57) + Vitest (57)
+make contracts    # sólo contract tests (productor/consumidor contra contracts/schemas)
 make lint         # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
 make alerts-test  # promtool: sintaxis + tests unitarios de las 9 alertas (no necesita el stack)
 ```
@@ -114,8 +117,10 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 9 alertas (no ne
 - Tests feature de Laravel recorren HTTP → outbox → consumer → saga sobre una base real (SQLite en memoria).
 - La propagación de trazas (petición → outbox → relay → cabeceras → consumer) se prueba en ambos kits con un SDK en memoria.
 - Las métricas de ambos kits se prueban con el SDK en memoria (mismos nombres/atributos en PHP y Node).
-- `make e2e` valida los 10 escenarios contra Kafka + Postgres reales (incluye que la traza llegue a Jaeger desde los
-  3 servicios, que los 3 reporten métricas a Prometheus y que la alerta de DLQ se dispare).
+- Contract tests: todo lo que cada servicio escribe en el outbox cumple `contracts/schemas`, y cada servicio
+  procesa los ejemplos canónicos de lo que consume (ADR-0008).
+- `make e2e` valida los 11 escenarios contra Kafka + Postgres reales (incluye que la traza llegue a Jaeger desde los
+  3 servicios, que los 3 reporten métricas a Prometheus y que la alerta de DLQ se dispare, y que un `ProcessPayment` v1 legado siga funcionando).
 - CI (`.github/workflows/ci.yml`): Pint/PHPStan/PHPUnit, tsc/ESLint/Vitest y promtool en paralelo; después el e2e.
 
 ## Operación
@@ -127,6 +132,7 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 9 alertas (no ne
 | `make dlq-list TOPIC=payment.commands` | DLQ resumida (id, tipo, key, intentos, error) |
 | `make dlq-replay TOPIC=payment.commands ARGS="--key <orderId>"` | reinyecta al tópico original (`--id`, `--type`, `--all`, `--dry-run`) |
 | `make outage ON=true\|false` | simula la caída de la pasarela de pagos (sólo dev) |
+| `make inject TOPIC=… FILE=…` | publica un sobre crudo (sólo dev: probar versiones viejas/futuras) |
 | `make alerts` | alertas pending/firing (también en Grafana y http://localhost:8188/alerts) |
 | `OTEL_SDK_DISABLED=true make up` | apagar trazas y métricas |
 | `make outbox` | estado del outbox de cada servicio |
@@ -144,4 +150,4 @@ Todos manejan `SIGTERM` para apagado ordenado. Los servicios Node corren consume
 - Alertmanager (o Grafana Alerting) para enrutar las alertas por `severity` a guardia/Slack; retención y HA de
   Prometheus (o un backend remoto vía el collector).
 - Deshabilitar `SIMULATOR_CONTROLS` (y el gateway simulado) fuera de desarrollo.
-- Registry de esquemas (Avro/Protobuf) si el número de consumidores crece.
+- Registry de esquemas (o generar zod/validadores PHP desde `contracts/schemas`) si el número de consumidores crece.

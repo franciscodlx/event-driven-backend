@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/OrderConfirmed.v1.schema.json",
+  "title": "OrderConfirmed v1",
+  "description": "Pedido confirmado",
+  "x-producer": "order-service",
+  "x-topic": "order.events",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}

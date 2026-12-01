@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/ReleaseStock.v1.schema.json",
+  "title": "ReleaseStock v1",
+  "description": "Compensación: libera la reserva",
+  "x-producer": "order-service",
+  "x-topic": "inventory.commands",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId",
+    "reason"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

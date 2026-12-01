@@ -1,6 +1,8 @@
 # Contratos de mensajería
 
-`asyncapi.yaml` es la **fuente de verdad** del contrato entre servicios. Cada servicio tiene un *anti-corruption layer*
+Los **JSON Schema** de `schemas/` (uno por tipo y versión, más `envelope.schema.json`) son la fuente de verdad;
+`asyncapi.yaml` los referencia y describe canales y operaciones. `examples/` tiene un sobre canónico por versión,
+usado por los contract tests de ambos lenguajes (ADR-0008). Cada servicio tiene un *anti-corruption layer*
 que traduce su dominio a este contrato y lo valida al recibirlo:
 
 | Servicio | Traducción saliente | Validación entrante |
@@ -40,9 +42,33 @@ que traduce su dominio a este contrato y lo valida al recibirlo:
 
 Las cabeceras son metadatos de transporte: ningún handler de negocio depende de ellas.
 
+## Versiones vigentes
+
+| Mensaje | Versión emitida | Versiones aceptadas | Notas |
+|---|---|---|---|
+| `ProcessPayment` | **v2** (`amount: {cents, currency}`) | v1, v2 | v1 → v2 por upcaster en payment-service |
+| resto | v1 | v1 | — |
+
 ## Reglas de evolución
 
-1. Cambios **compatibles** (agregar campos opcionales) no suben `version`. Los consumidores ignoran campos desconocidos.
-2. Cambios **incompatibles** suben `version` y conviven en el mismo tópico hasta que todos los consumidores migren.
-3. Nunca reutilizar un `type` con otro significado. Los tipos son verbos en imperativo (comandos) o pasado (eventos).
-4. Los tópicos se crean como infraestructura (`infra/kafka/create-topics.sh`); el auto-create está deshabilitado.
+1. Cambios **compatibles** (agregar campos opcionales) no suben `version`. Los consumidores ignoran campos
+   desconocidos; el esquema se actualiza en la misma versión.
+2. Cambios **incompatibles** suben `version`:
+   1. nuevo `schemas/<Type>.v<N+1>.schema.json` + `examples/<Type>.v<N+1>.json`; marcar el anterior `deprecated`;
+   2. **consumidores primero**: zod/PHP al nuevo formato + upcaster `vN → vN+1` (`Upcasters::register`);
+   3. **después el productor** emite `vN+1` (`MessageFactory::create(..., version: N+1)`);
+   4. retirar el upcaster y el esquema viejo cuando no queden `vN` en tópicos, reintentos ni DLQ.
+3. Un mensaje de versión mayor a la soportada va a la DLQ (`UnsupportedMessageVersion`) y se reprocesa con
+   `ops-cli` cuando el consumidor ya la entiende.
+4. Nunca reutilizar un `type` con otro significado. Los tipos son verbos en imperativo (comandos) o pasado (eventos).
+5. Los tópicos se crean como infraestructura (`infra/kafka/create-topics.sh`); el auto-create está deshabilitado.
+
+## Contract tests
+
+`make contracts` (también corren en `make test` y en CI):
+
+| Lado | PHP | Node |
+|---|---|---|
+| Helper | `tests/Support/Contracts.php` (opis/json-schema) | `test-support/contracts.ts` (ajv) |
+| Productor + consumidor | `tests/Contract/OrderServiceContractTest.php` | `apps/*/test/contract.test.ts` |
+| Catálogo (esquema ↔ ejemplo ↔ AsyncAPI) | — | `test-support/contracts.test.ts` |

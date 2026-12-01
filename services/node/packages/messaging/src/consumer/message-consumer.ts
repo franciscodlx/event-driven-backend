@@ -7,6 +7,7 @@ import type { RetryPolicy } from '../retry-policy.js';
 import { sleep, type Sleeper } from '../support.js';
 import type { MessagingMetrics } from '../metrics.js';
 import { markFailed, MessageTracing } from '../tracing.js';
+import { Upcasters } from '../upcasters.js';
 import type { DeadLetterQueue } from './dead-letter-queue.js';
 import type { HandlerMap } from './handler-map.js';
 import { logContextOfRecord, type ConsumedMessage, type ProcessingOutcome, type TransactionRunner } from './types.js';
@@ -22,6 +23,8 @@ export interface MessageConsumerDeps {
   sleeper?: Sleeper;
   tracing?: MessageTracing;
   metrics?: MessagingMetrics;
+  /** Upgrades old payload versions before routing (ADR-0008). Default: every type is at v1. */
+  upcasters?: Upcasters;
 }
 
 /**
@@ -68,6 +71,14 @@ export class MessageConsumer {
     } catch (error) {
       if (error instanceof MalformedMessageError) return this.deadLetter(span, raw, error, 1, logContextOfRecord(raw));
       throw error;
+    }
+    span.setAttribute('edb.message.version', message.version);
+    try {
+      const received = message.version;
+      message = (this.deps.upcasters ?? noUpcasters).upcast(message);
+      if (message.version !== received) span.setAttribute('edb.message.upcasted_from', received);
+    } catch (error) {
+      return this.deadLetter(span, raw, error, 1, { ...logContextOf(message), ...logContextOfRecord(raw) });
     }
 
     const context = { ...logContextOf(message), ...logContextOfRecord(raw) };
@@ -120,3 +131,5 @@ export class MessageConsumer {
     return 'dead_lettered';
   }
 }
+
+const noUpcasters = new Upcasters();

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/StockReservationFailed.v1.schema.json",
+  "title": "StockReservationFailed v1",
+  "description": "No hay stock suficiente",
+  "x-producer": "inventory-service",
+  "x-topic": "inventory.events",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId",
+    "reason"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

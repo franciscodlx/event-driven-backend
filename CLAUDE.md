@@ -8,6 +8,7 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - PHP: `cd services/order-service && php artisan test` · `vendor/bin/phpstan analyse` (nivel 8) · `vendor/bin/pint`
 - Node: `cd services/node && pnpm test` · `pnpm typecheck` (compila `packages/*` primero) · `pnpm lint`
 - DLQ: `make dlq-list TOPIC=…` · `make dlq-replay TOPIC=… ARGS="--key <orderId>"` · `make outage ON=true|false`
+- Contratos: `make contracts` · `make inject TOPIC=… FILE=…` (sólo dev)
 - Observabilidad: `make alerts-test` (promtool) · `make alerts` · Grafana :8187 · Prometheus :8188
 - CI: `.github/workflows/ci.yml` (php · node · alerts · e2e)
 
@@ -17,8 +18,10 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - Todo handler corre dentro de la transacción del `MessageConsumer` (inbox + efecto atómicos). Errores de
   contrato → `NonRetryable` / `NonRetryableError` (DLQ inmediata); el resto se reintenta.
 - `src/Ordering/Domain` y `apps/*/src/domain` no importan framework ni IO.
-- El contrato vive en `contracts/asyncapi.yaml`; al cambiar un mensaje actualizar ambos lados
-  (`Ordering\Application\Contract`, `apps/*/src/application/contract.ts`).
+- El contrato vive en `contracts/schemas/<Type>.v<N>.schema.json` (+ `examples/`, referenciados por `asyncapi.yaml`);
+  al cambiar un mensaje actualizar esquema, ejemplo y ambos lados (`Ordering\Application\Contract`,
+  `apps/*/src/application/contract.ts`). Cambio incompatible = nueva versión + upcaster en el consumidor
+  **antes** de que el productor la emita (ADR-0008, reglas en `contracts/README.md`).
 - Compresión Kafka **gzip** (KafkaJS no soporta LZ4/zstd sin plugins); key = orderId.
 - Los kits `src/Messaging` (PHP) y `packages/messaging` (TS) deben mantenerse equivalentes (ver ADR-0004),
   incluido `MessageTracing` (ADR-0005): los kits usan sólo la API de OpenTelemetry; el SDK lo cargan los procesos

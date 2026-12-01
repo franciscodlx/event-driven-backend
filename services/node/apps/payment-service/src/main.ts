@@ -22,7 +22,7 @@ import {
   uuidV7Generator,
 } from '@edb/messaging';
 import { fileURLToPath } from 'node:url';
-import { MessageTypes, Topics } from './application/contract.js';
+import { MessageTypes, Topics, upcasters } from './application/contract.js';
 import { ProcessPaymentHandler, RefundPaymentHandler } from './application/payment-handlers.js';
 import { readConfig } from './config.js';
 import { buildHttpServer } from './infrastructure/http.js';
@@ -88,6 +88,7 @@ async function main(): Promise<void> {
       deadLetters: new ProducerDeadLetterQueue(producer, clock, consumerName),
       logger,
       metrics,
+      upcasters,
     }),
     logger,
   );

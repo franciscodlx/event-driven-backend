@@ -21,7 +21,8 @@ final class OrderSagaFlowTest extends FeatureTestCase
         self::assertSame('AWAITING_PAYMENT', $this->sagaState($orderId));
 
         $payment = $this->lastOutboxMessage(MessageTypes::PROCESS_PAYMENT);
-        self::assertSame(['orderId' => $orderId, 'customerId' => 'cust-1', 'amountCents' => 3000, 'currency' => 'MXN'], $payment->payload);
+        self::assertSame(['orderId' => $orderId, 'customerId' => 'cust-1', 'amount' => ['cents' => 3000, 'currency' => 'MXN']], $payment->payload);
+        self::assertSame(2, $payment->version, 'ProcessPayment is emitted with contract v2 (ADR-0008)');
         self::assertSame($orderId, $payment->correlationId);
         self::assertNotNull($payment->causationId, 'causation links the command to the reply that triggered it');
 

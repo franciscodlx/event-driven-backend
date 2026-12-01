@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/PaymentCompleted.v1.schema.json",
+  "title": "PaymentCompleted v1",
+  "description": "Cobro aprobado",
+  "x-producer": "payment-service",
+  "x-topic": "payment.events",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId",
+    "paymentId",
+    "amountCents",
+    "currency"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "paymentId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "amountCents": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "currency": {
+      "type": "string",
+      "pattern": "^[A-Z]{3}$"
+    }
+  }
+}

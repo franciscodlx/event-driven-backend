@@ -28,6 +28,7 @@ final readonly class MessageFactory
         array $payload,
         ?Message $causedBy = null,
         ?string $correlationId = null,
+        int $version = 1,
     ): Message {
         return new Message(
             id: $this->ids->generate(),
@@ -38,6 +39,7 @@ final readonly class MessageFactory
             occurredAt: $this->clock->now(),
             correlationId: $causedBy !== null ? $causedBy->correlationId : ($correlationId ?? $aggregateId),
             causationId: $causedBy?->id,
+            version: $version,
         );
     }
 }

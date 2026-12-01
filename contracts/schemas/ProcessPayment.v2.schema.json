@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/ProcessPayment.v2.schema.json",
+  "title": "ProcessPayment v2",
+  "description": "Cobra el pedido (importe como objeto Money)",
+  "x-producer": "order-service",
+  "x-topic": "payment.commands",
+  "x-version": 2,
+  "type": "object",
+  "required": [
+    "orderId",
+    "customerId",
+    "amount"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "customerId": {
+      "type": "string",
+      "minLength": 1
+    },
+    "amount": {
+      "type": "object",
+      "required": [
+        "cents",
+        "currency"
+      ],
+      "properties": {
+        "cents": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "currency": {
+          "type": "string",
+          "pattern": "^[A-Z]{3}$"
+        }
+      }
+    }
+  }
+}

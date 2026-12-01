@@ -2,7 +2,7 @@
 # End-to-end scenarios against the running stack (make up). Each one exercises a pattern:
 #   saga happy path · rejection · compensation · retries · DLQ + timeout · HTTP idempotency ·
 #   duplicate delivery (outbox re-publish → inbox dedupe) · distributed tracing · DLQ replay ·
-#   metrics + alerting
+#   metrics + alerting · contract versions (upcasting v1, parking unknown versions)
 set -euo pipefail
 
 ORDERS=${ORDERS_URL:-http://localhost:8181/api}
@@ -163,6 +163,45 @@ done
 [[ $alert == firing ]] && green "✓ DeadLetterQueueReceivingMessages is firing for payment.commands.dlq" || fail "DLQ alert state: ${alert:-absent}"
 [[ $(curl -fsS "$GRAFANA/api/dashboards/uid/edb-overview" | jq -r '.dashboard.title') == "Event-driven backend" ]] &&
   green "✓ Grafana dashboard provisioned: $GRAFANA/d/edb-overview"
+
+step "11. Contract versions: v2 on the wire, a legacy v1 still works end to end, an unknown v99 is parked"
+version=$(psql_orders "SELECT payload::json->>'version' FROM outbox_messages WHERE type = 'ProcessPayment' ORDER BY sequence DESC LIMIT 1")
+[[ $version == 2 ]] && green "✓ order-service emits ProcessPayment v2" || fail "ProcessPayment version on the wire: ${version:-none}"
+# envelope_from <example> <orderId> <version> → temp file with a fresh id for that order
+envelope_from() {
+  local file; file=$(mktemp)
+  jq --arg o "$2" --arg id "$(uuidgen | tr 'A-Z' 'a-z')" --argjson v "$3" \
+    '.id = $id | .version = $v | .aggregateId = $o | .correlationId = $o | .payload.orderId = $o' \
+    "contracts/examples/$1.json" >"$file"
+  echo "$file"
+}
+outage true
+legacy=$(place_order "$(new_key)" cust-1 SKU-003 1 2500)
+wait_for "$legacy" CANCELLED
+outage false
+file=$(envelope_from ProcessPayment.v1 "$legacy" 1)
+make --no-print-directory inject TOPIC=payment.commands FILE="$file" >/dev/null
+rm -f "$file"
+deadline=$((SECONDS + TIMEOUT)) payment=""
+while ((SECONDS < deadline)); do
+  payment=$(curl -fsS "$PAYMENTS/payments/$legacy" 2>/dev/null | jq -r '.data.status' || true)
+  [[ $payment == REFUNDED ]] && break
+  sleep 1
+done
+[[ $payment == REFUNDED ]] && green "✓ legacy ProcessPayment v1 upcast by payment-service: charged and refunded" ||
+  fail "legacy v1 payment is ${payment:-missing}"
+future=$(uuidgen | tr 'A-Z' 'a-z')
+file=$(envelope_from ProcessPayment.v2 "$future" 99)
+make --no-print-directory inject TOPIC=payment.commands FILE="$file" >/dev/null
+rm -f "$file"
+deadline=$((SECONDS + 30)) parked=""
+while ((SECONDS < deadline)); do
+  parked=$(ops dlq list payment.commands | jq -r --arg k "$future" '.letters[] | select(.key == $k) | .error')
+  [[ -n $parked ]] && break
+  sleep 2
+done
+[[ $parked == *"newer than the latest supported v2"* ]] &&
+  green "✓ ProcessPayment v99 parked in payment.commands.dlq: $parked" || fail "v99 not parked (${parked:-nothing})"
 
 printf '\n'
 green "All scenarios passed."

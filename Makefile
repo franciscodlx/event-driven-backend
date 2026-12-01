@@ -46,6 +46,17 @@ alerts-test: ## Valida y prueba las reglas de alerta con promtool (no necesita e
 alerts: ## Alertas activas (pending/firing) según Prometheus
 	@curl -fsS http://localhost:8188/api/v1/alerts | jq -r '.data.alerts[] | "\(.state)\t\(.labels.alertname)\t\(.labels.job // .labels.topic // "")\t\(.annotations.summary)"' | column -t -s $$'\t' || true
 
+contracts: ## Contract tests (JSON Schema de contracts/) en PHP y Node; no necesita el stack
+	cd $(ORDER) && php artisan test --testsuite Contract
+	cd $(NODE) && pnpm vitest run test-support apps/payment-service/test/contract.test.ts apps/inventory-service/test/contract.test.ts
+
+inject: ## Sólo dev: publica un sobre crudo:  make inject TOPIC=payment.commands FILE=examples/messages/x.json
+	@line=$$(jq -c . "$(FILE)") && key=$$(jq -r .aggregateId "$(FILE)") && \
+	  headers="message-id:$$(jq -r .id "$(FILE)"),message-type:$$(jq -r .type "$(FILE)")" && \
+	  printf '%s\t%s\t%s\n' "$$headers" "$$key" "$$line" | $(COMPOSE) exec -T kafka /opt/kafka/bin/kafka-console-producer.sh \
+	    --bootstrap-server localhost:9092 --topic $(TOPIC) --property parse.key=true --property parse.headers=true && \
+	  echo "publicado $$(jq -r '"\(.type) v\(.version) key=\(.aggregateId)"' "$(FILE)") en $(TOPIC)"
+
 lint: ## Pint + PHPStan (nivel 8) + ESLint + tsc
 	cd $(ORDER) && vendor/bin/pint --test && vendor/bin/phpstan analyse --no-progress --memory-limit=1G
 	cd $(NODE) && pnpm lint && pnpm typecheck
@@ -75,4 +86,4 @@ outbox: ## Estado del outbox de cada servicio
 	@$(COMPOSE) exec -T postgres psql -U payments -d payments -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 	@$(COMPOSE) exec -T postgres psql -U inventory -d inventory -c "SELECT status, count(*) FROM outbox_messages GROUP BY 1"
 
-.PHONY: help up down reset ps logs e2e test test-php test-node alerts-test alerts lint install dlq dlq-list dlq-replay outage outbox
+.PHONY: help up down reset ps logs e2e test test-php test-node alerts-test alerts contracts inject lint install dlq dlq-list dlq-replay outage outbox

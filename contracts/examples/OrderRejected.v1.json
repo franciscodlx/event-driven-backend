@@ -1,0 +1,14 @@
+{
+  "id": "01a22f4f-0003-7000-8000-000000000000",
+  "type": "OrderRejected",
+  "version": 1,
+  "source": "order-service",
+  "occurredAt": "2026-12-01T10:00:00.000Z",
+  "aggregateId": "01a22f4d-f96f-7dae-ab2c-dce182a2cb18",
+  "correlationId": "01a22f4d-f96f-7dae-ab2c-dce182a2cb18",
+  "causationId": "01a22f4f-ffff-7000-8000-000000000000",
+  "payload": {
+    "orderId": "01a22f4d-f96f-7dae-ab2c-dce182a2cb18",
+    "reason": "insufficient stock for SKU-LIMITED"
+  }
+}

@@ -74,10 +74,17 @@ export class ProcessPaymentHandler implements MessageHandler {
     const result = await this.deps.gateway.charge({
       idempotencyKey: `charge:${command.orderId}`,
       customerId: command.customerId,
-      amountCents: command.amountCents,
-      currency: command.currency,
+      amountCents: command.amount.cents,
+      currency: command.amount.currency,
     });
-    const base = { id: this.deps.ids.generate(), ...command, now: this.deps.clock.now() };
+    const base = {
+      id: this.deps.ids.generate(),
+      orderId: command.orderId,
+      customerId: command.customerId,
+      amountCents: command.amount.cents,
+      currency: command.amount.currency,
+      now: this.deps.clock.now(),
+    };
     return result.status === 'approved'
       ? Payment.approved({ ...base, transactionId: result.transactionId })
       : Payment.declined({ ...base, reason: result.reason });

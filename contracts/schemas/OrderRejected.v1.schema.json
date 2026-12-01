@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/OrderRejected.v1.schema.json",
+  "title": "OrderRejected v1",
+  "description": "Pedido rechazado sin cobro",
+  "x-producer": "order-service",
+  "x-topic": "order.events",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId",
+    "reason"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

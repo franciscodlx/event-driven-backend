@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://edb.local/contracts/PaymentRefunded.v1.schema.json",
+  "title": "PaymentRefunded v1",
+  "description": "Cobro reembolsado",
+  "x-producer": "payment-service",
+  "x-topic": "payment.events",
+  "x-version": 1,
+  "type": "object",
+  "required": [
+    "orderId",
+    "paymentId"
+  ],
+  "properties": {
+    "orderId": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "paymentId": {
+      "type": "string",
+      "format": "uuid"
+    }
+  }
+}
