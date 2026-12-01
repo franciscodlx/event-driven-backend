@@ -85,6 +85,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and start the stack
         run: |
+          ./scripts/generate-secrets.sh
           docker compose up -d --build
           docker compose --profile tools build ops-cli
       - name: Wait until the HTTP services are ready
@@ -112,6 +113,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build and start the stack
         run: |
+          ./scripts/generate-secrets.sh
           docker compose up -d --build
           docker compose --profile tools build ops-cli
       - name: Wait until the HTTP services are ready

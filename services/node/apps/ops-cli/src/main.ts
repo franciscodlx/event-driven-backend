@@ -4,6 +4,8 @@ import {
   DeadLetterReplayer,
   KafkaDeadLetterReader,
   KafkaProducer,
+  kafkaSecurity,
+  kafkaSecurityEnvSchema,
   loadConfig,
   systemClock,
   type DeadLetterSelector,
@@ -57,7 +59,7 @@ async function runAudit(values: { since?: string; grace?: string; 'stuck-after'?
   return report.violations.length > 0 ? 1 : 0;
 }
 
-const env = z.object({
+const env = kafkaSecurityEnvSchema.extend({
   KAFKA_BROKERS: z
     .string()
     .min(1)
@@ -103,10 +105,15 @@ async function main(argv: string[]): Promise<number> {
     return 2;
   }
 
-  const { KAFKA_BROKERS } = loadConfig(env);
+  const config = loadConfig(env);
   // Logs go to stderr so stdout stays machine-readable.
   const logger = createLogger('ops-cli', process.env.LOG_LEVEL ?? 'warn', 2);
-  const kafka = createKafka({ clientId: 'ops-cli', brokers: KAFKA_BROKERS, logger });
+  const kafka = createKafka({
+    clientId: 'ops-cli',
+    brokers: config.KAFKA_BROKERS,
+    logger,
+    security: kafkaSecurity(config),
+  });
   const producer = new KafkaProducer(kafka);
   const replayer = new DeadLetterReplayer(new KafkaDeadLetterReader(kafka), producer, systemClock);
 

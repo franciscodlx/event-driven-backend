@@ -13,6 +13,11 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - Observabilidad: `make alerts-test` (promtool) · `make alerts` · Grafana :8187 · Prometheus :8188
 - CI: `.github/workflows/ci.yml` (php · node · alerts · e2e)
 
+## Secretos
+- Nunca escribir credenciales en `docker-compose.yml` ni en el código: van en `.env` (git-ignored), generado por
+  `make secrets`; el compose las referencia con `${VAR:?run make secrets}`. Variables nuevas: añadirlas a
+  `scripts/generate-secrets.sh` y `.env.example`. Cambiar contraseñas de Postgres/Kafka exige `make reset`.
+
 ## Reglas de diseño (no romper)
 - Todo mensaje saliente va por **outbox** dentro de la transacción de negocio. Nunca publicar directo a Kafka
   desde un caso de uso (excepción: DLQ).
@@ -29,6 +34,9 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
   (`OTEL_PHP_AUTOLOAD_ENABLED`, `node --import @edb/telemetry/register`).
 - La DLQ no se modifica: se reprocesa con `ops-cli` (`make dlq-replay`), que conserva id/key/bytes (ADR-0006).
 - `SIMULATOR_CONTROLS` (PUT /simulator/outage) es sólo para desarrollo/e2e.
+- Kafka: TLS + SASL en todos los listeners, un principal por servicio y ACLs de mínimo privilegio en
+  `infra/kafka/create-topics.sh` (ADR-0010): un tópico o consumo nuevo necesita su ACL. La CLI de Kafka dentro de
+  los brokers usa `--command-config /etc/kafka/secrets/admin.properties`.
 - Kafka: 3 nodos, tópicos RF=3 / min ISR 2 (`infra/kafka/create-topics.sh`); `KAFKA_BROKERS` lista los 3.
   `KAFKA_SESSION_TIMEOUT_MS` (10 s) debe quedar por debajo de `SAGA_STEP_TIMEOUT_SECONDS` (ADR-0009).
   Tras tocar mensajería, saga o compensaciones: `make chaos` debe pasar con 0 violaciones de `ops-cli audit`.

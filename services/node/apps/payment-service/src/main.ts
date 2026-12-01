@@ -3,6 +3,7 @@ import {
   createLogger,
   createPool,
   handleShutdown,
+  kafkaSecurity,
   HandlerMap,
   KafkaConsumerRunner,
   KafkaProducer,
@@ -52,7 +53,12 @@ async function main(): Promise<void> {
   const outboxStore = new PgOutboxStore(pool, clock);
   metrics.observeOutbox(outboxStore, logger); // this process runs the relay: it owns the backlog gauges
 
-  const kafka = createKafka({ clientId: SERVICE, brokers: config.KAFKA_BROKERS, logger });
+  const kafka = createKafka({
+    clientId: SERVICE,
+    brokers: config.KAFKA_BROKERS,
+    logger,
+    security: kafkaSecurity(config),
+  });
   const producer = new KafkaProducer(kafka);
   await producer.connect();
 

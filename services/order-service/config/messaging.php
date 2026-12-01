@@ -9,6 +9,13 @@ return [
     'kafka' => [
         'brokers' => env('KAFKA_BROKERS', 'localhost:29092'),
         'client_id' => env('KAFKA_CLIENT_ID', 'order-service'),
+        // TLS + SASL/PLAIN principal of this service (ADR-0010). PLAINTEXT only for local experiments.
+        'security' => [
+            'protocol' => env('KAFKA_SECURITY_PROTOCOL', 'PLAINTEXT'),
+            'username' => env('KAFKA_SASL_USERNAME'),
+            'password' => env('KAFKA_SASL_PASSWORD'),
+            'ca_file' => env('KAFKA_SSL_CA_FILE'),
+        ],
     ],
 
     'consumer' => [

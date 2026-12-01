@@ -51,7 +51,9 @@ load=$!
 # ---- faults
 sleep 5
 log "fault 1: payment-service crashes (SIGKILL)"; docker compose kill -s SIGKILL payment-service >/dev/null 2>&1
-sleep 5; docker compose start payment-service >/dev/null 2>&1; log "         payment-service restarted"
+# Restart like a supervisor would (`docker start`): `docker compose start` would first re-run the one-shot
+# init containers it depends on (kafka-init) and stretch the outage far beyond a real crash-restart.
+sleep 5; docker start "$project-payment-service-1" >/dev/null; log "         payment-service restarted"
 sleep 5
 log "fault 2: broker kafka-2 down"; docker compose stop kafka-2 >/dev/null 2>&1
 sleep 10
@@ -88,7 +90,7 @@ docker compose exec -T postgres psql -U orders -d orders -tAc \
 [[ $(jq '.checkedOrders' <<<"$report") -ge $N ]] || fail "expected ≥ $N audited orders"
 green "✓ every order settled; payments, refunds and stock agree across the 3 services"
 
-under=$(docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --describe \
+under=$(docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --command-config /etc/kafka/secrets/admin.properties --describe \
   --under-replicated-partitions 2>/dev/null | grep -c 'Topic:' || true)
 ((under == 0)) && green "✓ Kafka fully replicated again (0 under-replicated partitions)" || fail "$under under-replicated partitions"
 rm -f "$results"

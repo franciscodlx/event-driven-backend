@@ -18,7 +18,7 @@ AWAITING_STOCK ──StockReserved──▶ AWAITING_PAYMENT ──PaymentComple
 
 - La máquina de estados es **pura** (sin framework ni IO): recibe señales y registra comandos a enviar; el
   coordinador de aplicación persiste saga + pedido + outbox en una transacción.
-- **Timeouts**: cada paso tiene deadline; `saga:expire` (scheduler cada 5 s) envía `TimedOut`. Un timeout en
+- **Timeouts**: cada paso tiene deadline; `saga:expire --watch` (worker dedicado, cada 2 s; antes el scheduler, ver ADR-0009) envía `TimedOut`. Un timeout en
   `COMPENSATING` **reenvía** `ReleaseStock` — las compensaciones deben terminar ocurriendo.
 - **Pago tardío**: un `PaymentCompleted` recibido tras compensar dispara `RefundPayment`.
 - Señales duplicadas o fuera de orden se **ignoran** según el estado (y se registran en logs).

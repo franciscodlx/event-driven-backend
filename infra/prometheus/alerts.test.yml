@@ -109,7 +109,7 @@ tests:
           - exp_labels: { severity: critical }
             exp_annotations:
               summary: "3 saga(s) vencidas sin expirar"
-              description: "`saga:expire` corre cada 5 s; si hay sagas vencidas durante 1 min el scheduler no está corriendo y los pedidos quedan colgados en PENDING."
+              description: "`order-saga-expirer` revisa cada 2 s; si hay sagas vencidas durante 1 min no está corriendo y los pedidos quedan colgados en PENDING."
               runbook: docs/runbooks.md#sagaexpirystalled
 
   - name: a service stops reporting

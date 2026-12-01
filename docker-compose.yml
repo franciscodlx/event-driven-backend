@@ -15,10 +15,29 @@ x-otel-env: &otel-env
 x-kafka-env: &kafka-env
   CLUSTER_ID: edb-local-kraft-cluster-01
   KAFKA_PROCESS_ROLES: broker,controller
-  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+  # Every listener is SASL_SSL — clients, broker↔broker and controller quorum (ADR-0010).
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:SASL_SSL,INTERNAL:SASL_SSL,EXTERNAL:SASL_SSL
   KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
   KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093,2@kafka-2:9093,3@kafka-3:9093
-  KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+  KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+  KAFKA_SASL_ENABLED_MECHANISMS: PLAIN
+  KAFKA_SASL_MECHANISM_INTER_BROKER_PROTOCOL: PLAIN
+  KAFKA_SASL_MECHANISM_CONTROLLER_PROTOCOL: PLAIN
+  # One principal per service; passwords from .env (make secrets). PLAIN is only acceptable over TLS.
+  KAFKA_LISTENER_NAME_CONTROLLER_PLAIN_SASL_JAAS_CONFIG: 'org.apache.kafka.common.security.plain.PlainLoginModule required username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}";'
+  KAFKA_LISTENER_NAME_INTERNAL_PLAIN_SASL_JAAS_CONFIG: &kafka-jaas-users 'org.apache.kafka.common.security.plain.PlainLoginModule required username="admin" password="${KAFKA_ADMIN_PASSWORD}" user_admin="${KAFKA_ADMIN_PASSWORD}" user_order-service="${KAFKA_ORDER_SERVICE_PASSWORD}" user_payment-service="${KAFKA_PAYMENT_SERVICE_PASSWORD}" user_inventory-service="${KAFKA_INVENTORY_SERVICE_PASSWORD}" user_ops-cli="${KAFKA_OPS_PASSWORD}" user_monitoring="${KAFKA_MONITORING_PASSWORD}";'
+  KAFKA_LISTENER_NAME_EXTERNAL_PLAIN_SASL_JAAS_CONFIG: *kafka-jaas-users
+  KAFKA_SSL_KEYSTORE_LOCATION: /etc/kafka/secrets/broker.p12
+  KAFKA_SSL_KEYSTORE_TYPE: PKCS12
+  KAFKA_SSL_KEYSTORE_PASSWORD: ${KAFKA_SSL_STORE_PASSWORD:?run make secrets}
+  KAFKA_SSL_KEY_PASSWORD: ${KAFKA_SSL_STORE_PASSWORD}
+  KAFKA_SSL_TRUSTSTORE_LOCATION: /etc/kafka/secrets/truststore.p12
+  KAFKA_SSL_TRUSTSTORE_TYPE: PKCS12
+  KAFKA_SSL_TRUSTSTORE_PASSWORD: ${KAFKA_SSL_STORE_PASSWORD}
+  # Least privilege: only `admin` bypasses ACLs; anything not explicitly allowed is denied.
+  KAFKA_AUTHORIZER_CLASS_NAME: org.apache.kafka.metadata.authorizer.StandardAuthorizer
+  KAFKA_SUPER_USERS: User:admin
+  KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND: "false"
   KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
   KAFKA_DEFAULT_REPLICATION_FACTOR: 3
   KAFKA_MIN_INSYNC_REPLICAS: 2
@@ -31,8 +50,10 @@ x-kafka-env: &kafka-env
 x-kafka-broker: &kafka-broker
   image: apache/kafka:3.9.1
   restart: unless-stopped
+  depends_on:
+    kafka-secrets: { condition: service_completed_successfully }
   healthcheck:
-    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+    test: ["CMD-SHELL", "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 --command-config /etc/kafka/secrets/admin.properties >/dev/null 2>&1"]
     interval: 5s
     timeout: 10s
     retries: 30
@@ -40,11 +61,20 @@ x-kafka-broker: &kafka-broker
 # Clients bootstrap from every node, so any single broker may be down.
 x-kafka-brokers: &kafka-brokers kafka:9092,kafka-2:9092,kafka-3:9092
 
+# TLS + SASL settings shared by every application client; each service adds its own principal.
+x-kafka-client-env: &kafka-client-env
+  KAFKA_BROKERS: *kafka-brokers
+  KAFKA_SECURITY_PROTOCOL: SASL_SSL
+  KAFKA_SSL_CA_FILE: /etc/edb/kafka/ca.pem
+
+# Public CA certificate only (never the broker keys).
+x-kafka-ca-volume: &kafka-ca-volume kafka-ca:/etc/edb/kafka:ro
+
 x-order-service: &order-service
   build: ./services/order-service
   image: edb/order-service:local
   environment: &order-env
-    <<: *otel-env
+    <<: [*otel-env, *kafka-client-env]
     OTEL_PHP_AUTOLOAD_ENABLED: "true"
     OTEL_SERVICE_NAME: order-service
     # Short-lived PHP processes (HTTP requests, scheduled commands) would each restart cumulative
@@ -53,7 +83,7 @@ x-order-service: &order-service
     APP_NAME: order-service
     APP_ENV: local
     APP_DEBUG: "false"
-    APP_KEY: base64:v9s/LCyJDTCC37nFRVPaYZUqoi6oCb5AHyw6l2/wK0o=
+    APP_KEY: ${APP_KEY:?run make secrets}
     APP_URL: http://localhost:8181
     LOG_LEVEL: info
     CACHE_STORE: array
@@ -62,11 +92,13 @@ x-order-service: &order-service
     DB_PORT: 5432
     DB_DATABASE: orders
     DB_USERNAME: orders
-    DB_PASSWORD: orders
-    KAFKA_BROKERS: *kafka-brokers
+    DB_PASSWORD: ${ORDERS_DB_PASSWORD:?run make secrets}
+    KAFKA_SASL_USERNAME: order-service
+    KAFKA_SASL_PASSWORD: ${KAFKA_ORDER_SERVICE_PASSWORD:?run make secrets}
     KAFKA_CLIENT_ID: order-service
     KAFKA_CONSUMER_GROUP: order-service
     SAGA_STEP_TIMEOUT_SECONDS: ${SAGA_STEP_TIMEOUT_SECONDS:-15}
+  volumes: [*kafka-ca-volume]
   restart: unless-stopped
   depends_on: &order-deps
     order-migrate: { condition: service_completed_successfully }
@@ -84,7 +116,11 @@ services:
     image: postgres:17-alpine
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run make secrets}
+      # Read by infra/postgres/01-databases.sh on first start only (changing them needs `make reset`).
+      ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD:?run make secrets}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:?run make secrets}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD:?run make secrets}
     ports: ["127.0.0.1:55432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -95,6 +131,17 @@ services:
       timeout: 3s
       retries: 30
 
+  # TLS material (local CA + broker certificate) and the admin CLI config, generated once (ADR-0010).
+  kafka-secrets:
+    image: apache/kafka:3.9.1
+    user: "0:0"
+    entrypoint: ["/bin/bash", "-c", "/scripts/init-secrets.sh && cp /secrets/ca.pem /ca/ca.pem && chmod 644 /ca/ca.pem"]
+    environment:
+      KAFKA_SSL_STORE_PASSWORD: ${KAFKA_SSL_STORE_PASSWORD:?run make secrets}
+      KAFKA_ADMIN_PASSWORD: ${KAFKA_ADMIN_PASSWORD:?run make secrets}
+    volumes: [./infra/kafka:/scripts:ro, kafka-secrets:/secrets, kafka-ca:/ca]
+    restart: "no"
+
   # Three KRaft nodes (broker + controller). Topics: replication factor 3, min.insync.replicas 2, so with
   # acks=all producers one node can be down without losing writes or availability (ADR-0009).
   # "kafka" keeps its name for tooling (`docker compose exec kafka …`).
@@ -103,36 +150,38 @@ services:
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: 1
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:29092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:29092
     ports: ["127.0.0.1:29092:29092"]
-    volumes: [kafkadata1:/var/lib/kafka/data]
+    volumes: [kafkadata1:/var/lib/kafka/data, kafka-secrets:/etc/kafka/secrets:ro]
 
   kafka-2:
     <<: *kafka-broker
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: 2
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:29093
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-2:9092,EXTERNAL://localhost:29093
     ports: ["127.0.0.1:29093:29093"]
-    volumes: [kafkadata2:/var/lib/kafka/data]
+    volumes: [kafkadata2:/var/lib/kafka/data, kafka-secrets:/etc/kafka/secrets:ro]
 
   kafka-3:
     <<: *kafka-broker
     environment:
       <<: *kafka-env
       KAFKA_NODE_ID: 3
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:29094
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:29094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka-3:9092,EXTERNAL://localhost:29094
     ports: ["127.0.0.1:29094:29094"]
-    volumes: [kafkadata3:/var/lib/kafka/data]
+    volumes: [kafkadata3:/var/lib/kafka/data, kafka-secrets:/etc/kafka/secrets:ro]
 
   kafka-init:
     image: apache/kafka:3.9.1
     entrypoint: ["/bin/bash", "/scripts/create-topics.sh"]
-    volumes: [./infra/kafka:/scripts:ro]
-    environment: { BOOTSTRAP: "kafka:9092,kafka-2:9092,kafka-3:9092" }
+    volumes: [./infra/kafka:/scripts:ro, kafka-secrets:/etc/kafka/secrets:ro]
+    environment:
+      BOOTSTRAP: kafka:9092,kafka-2:9092,kafka-3:9092
+      ADMIN_CONFIG: /etc/kafka/secrets/admin.properties
     depends_on:
       kafka: { condition: service_healthy }
       kafka-2: { condition: service_healthy }
@@ -165,7 +214,19 @@ services:
 
   kafka-exporter:
     image: danielqsj/kafka-exporter:v1.9.0
-    command: ["--kafka.server=kafka:9092", "--kafka.server=kafka-2:9092", "--kafka.server=kafka-3:9092", "--topic.filter=^[^_].*", "--group.filter=.*"]
+    command:
+      - --kafka.server=kafka:9092
+      - --kafka.server=kafka-2:9092
+      - --kafka.server=kafka-3:9092
+      - --sasl.enabled
+      - --sasl.mechanism=plain
+      - --sasl.username=monitoring
+      - --sasl.password=${KAFKA_MONITORING_PASSWORD:?run make secrets}
+      - --tls.enabled
+      - --tls.ca-file=/etc/edb/kafka/ca.pem
+      - --topic.filter=^[^_].*
+      - --group.filter=.*
+    volumes: [*kafka-ca-volume]
     restart: unless-stopped   # retries until the broker is reachable
     depends_on:
       kafka: { condition: service_healthy }
@@ -191,6 +252,13 @@ services:
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092,kafka-2:9092,kafka-3:9092
+      KAFKA_CLUSTERS_0_PROPERTIES_SECURITY_PROTOCOL: SASL_SSL
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_MECHANISM: PLAIN
+      KAFKA_CLUSTERS_0_PROPERTIES_SASL_JAAS_CONFIG: 'org.apache.kafka.common.security.plain.PlainLoginModule required username="monitoring" password="${KAFKA_MONITORING_PASSWORD}";'
+      KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_TYPE: PEM
+      KAFKA_CLUSTERS_0_PROPERTIES_SSL_TRUSTSTORE_LOCATION: /etc/edb/kafka/ca.pem
+      KAFKA_CLUSTERS_0_READONLY: "true"
+    volumes: [*kafka-ca-volume]
     ports: ["127.0.0.1:8190:8080"]
     depends_on:
       kafka: { condition: service_healthy }
@@ -231,6 +299,13 @@ services:
       - OTEL_RESOURCE_ATTRIBUTES="service.instance.id=$$HOSTNAME,edb.process=consumer" exec php artisan messaging:consume
     healthcheck: { disable: true }
 
+  # Enforces saga step timeouts: a long-running loop, independent of wall-clock minutes (ADR-0009).
+  order-saga-expirer:
+    <<: *order-service
+    command: ["php", "artisan", "saga:expire", "--watch"]
+    healthcheck: { disable: true }
+
+  # Hourly housekeeping only (messaging:prune).
   order-scheduler:
     <<: *order-service
     command: ["php", "artisan", "schedule:work"]
@@ -242,14 +317,16 @@ services:
     build: { context: ./services/node, args: { SERVICE: payment-service } }
     image: edb/payment-service:local
     environment:
-      <<: *otel-env
+      <<: [*otel-env, *kafka-client-env]
       OTEL_SERVICE_NAME: payment-service
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=payment-service
-      DATABASE_URL: postgres://payments:payments@postgres:5432/payments
-      KAFKA_BROKERS: *kafka-brokers
+      DATABASE_URL: postgres://payments:${PAYMENTS_DB_PASSWORD:?run make secrets}@postgres:5432/payments
+      KAFKA_SASL_USERNAME: payment-service
+      KAFKA_SASL_PASSWORD: ${KAFKA_PAYMENT_SERVICE_PASSWORD:?run make secrets}
       PAYMENT_APPROVAL_LIMIT_CENTS: 1000000
       PAYMENT_FLAKY_FAILURES: 2
       SIMULATOR_CONTROLS: "true"   # dev only: PUT /simulator/outage
+    volumes: [*kafka-ca-volume]
     ports: ["127.0.0.1:8182:8080"]
 
   inventory-service:
@@ -257,11 +334,13 @@ services:
     build: { context: ./services/node, args: { SERVICE: inventory-service } }
     image: edb/inventory-service:local
     environment:
-      <<: *otel-env
+      <<: [*otel-env, *kafka-client-env]
       OTEL_SERVICE_NAME: inventory-service
       OTEL_RESOURCE_ATTRIBUTES: service.instance.id=inventory-service
-      DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
-      KAFKA_BROKERS: *kafka-brokers
+      DATABASE_URL: postgres://inventory:${INVENTORY_DB_PASSWORD:?run make secrets}@postgres:5432/inventory
+      KAFKA_SASL_USERNAME: inventory-service
+      KAFKA_SASL_PASSWORD: ${KAFKA_INVENTORY_SERVICE_PASSWORD:?run make secrets}
+    volumes: [*kafka-ca-volume]
     ports: ["127.0.0.1:8183:8080"]
 
   # ---------------------------------------------------------------- tools (docker compose run --rm ops-cli …)
@@ -270,11 +349,14 @@ services:
     image: edb/ops-cli:local
     profiles: [tools]
     environment:
-      KAFKA_BROKERS: *kafka-brokers
-      # Read-only cross-service audit (ops-cli audit); dev credentials only.
-      ORDERS_DATABASE_URL: postgres://orders:orders@postgres:5432/orders
-      PAYMENTS_DATABASE_URL: postgres://payments:payments@postgres:5432/payments
-      INVENTORY_DATABASE_URL: postgres://inventory:inventory@postgres:5432/inventory
+      <<: *kafka-client-env
+      KAFKA_SASL_USERNAME: ops-cli
+      KAFKA_SASL_PASSWORD: ${KAFKA_OPS_PASSWORD:?run make secrets}
+      # Read-only cross-service audit (ops-cli audit opens read-only transactions).
+      ORDERS_DATABASE_URL: postgres://orders:${ORDERS_DB_PASSWORD}@postgres:5432/orders
+      PAYMENTS_DATABASE_URL: postgres://payments:${PAYMENTS_DB_PASSWORD}@postgres:5432/payments
+      INVENTORY_DATABASE_URL: postgres://inventory:${INVENTORY_DB_PASSWORD}@postgres:5432/inventory
+    volumes: [*kafka-ca-volume]
     entrypoint: ["node", "dist/main.js"]
     command: ["--help"]
     healthcheck: { disable: true }
@@ -287,4 +369,6 @@ volumes:
   kafkadata1:
   kafkadata2:
   kafkadata3:
+  kafka-secrets:   # broker keystores + admin CLI config (brokers and kafka-init only)
+  kafka-ca:        # public CA certificate for clients
   promdata:

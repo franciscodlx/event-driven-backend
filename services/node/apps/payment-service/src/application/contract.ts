@@ -30,10 +30,14 @@ export type ProcessPaymentPayload = z.infer<typeof ProcessPaymentPayload>;
  * Old contract versions this service still accepts (contracts/README.md · ADR-0008). Keep a step
  * until no producer emits it and no DLQ/retention holds it.
  */
-export const upcasters = new Upcasters().register(MessageTypes.processPayment, 1, ({ amountCents, currency, ...rest }) => ({
-  ...rest,
-  amount: { cents: amountCents, currency },
-}));
+export const upcasters = new Upcasters().register(
+  MessageTypes.processPayment,
+  1,
+  ({ amountCents, currency, ...rest }) => ({
+    ...rest,
+    amount: { cents: amountCents, currency },
+  }),
+);
 
 export const RefundPaymentPayload = z.object({
   orderId: z.string().uuid(),

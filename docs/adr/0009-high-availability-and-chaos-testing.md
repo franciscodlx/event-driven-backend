@@ -36,6 +36,9 @@ siguen cuadrando entre los tres servicios.
   (congelado 5 s) y `order-relay` (reinicio). Pasa sólo si todos los pedidos son aceptados (el cliente reintenta
   con la misma `Idempotency-Key`), todas las sagas terminan, la auditoría no encuentra violaciones y Kafka vuelve
   a estar completamente replicado.
+- **Timeouts de saga en un worker dedicado** (`order-saga-expirer`, `saga:expire --watch`): con `schedule:work`, las
+  tareas de menos de un minuto dependen del reloj de pared y se traban cuando éste salta (NTP, VM pausada; lo vimos
+  al suspenderse el equipo durante las pruebas). Un bucle de intervalo fijo, como el relay, no tiene ese problema.
 - **Alertas nuevas:** `KafkaBrokerDown`, `KafkaUnderReplicatedPartitions`, `ConsumerGroupShrunk`.
 
 ## Resultados (medidos con `make chaos`)

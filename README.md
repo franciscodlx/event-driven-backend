@@ -9,14 +9,17 @@ en **Laravel** y **Node.js** sobre **Kafka**.
 | `inventory-service` | Node 22 · TypeScript · KafkaJS · Fastify | Reserva / liberación de stock |
 | `payment-service` | Node 22 · TypeScript · KafkaJS · Fastify | Cobro / reembolso (gateway simulado) |
 | `ops-cli` | Node 22 · TypeScript | Inspección y *replay* de DLQ, auditoría de consistencia entre servicios |
-| Infra | Kafka 3.9 (KRaft, 3 nodos, RF=3) · Postgres 17 · Kafka UI | Base de datos por servicio, DLQ por tópico, tolera la caída de un broker |
+| Infra | Kafka 3.9 (KRaft, 3 nodos, RF=3, TLS + SASL + ACLs) · Postgres 17 · Kafka UI | Base de datos por servicio, DLQ por tópico, tolera la caída de un broker |
 | Observabilidad | OTel Collector · Jaeger 2 · Prometheus 3 · Grafana 12 · kafka-exporter | Trazas, métricas, alertas con runbook |
 
 ## Arranque rápido
 
+Los secretos (contraseñas de Postgres y de Kafka, `APP_KEY`) **no están en el repositorio**: `make up` ejecuta
+`make secrets`, que crea `.env` con valores aleatorios (ignorado por git; ver `.env.example`).
+
 ```bash
-make up        # construye y levanta todo (≈1 min la primera vez)
-make e2e       # 11 escenarios end-to-end contra el stack real
+make up        # genera secretos en .env si faltan, construye y levanta todo (≈2 min la primera vez)
+make e2e       # 12 escenarios end-to-end contra el stack real
 make chaos     # carga + caídas (pago, broker, consumer, Postgres, relay) + auditoría de consistencia
 make down      # o `make reset` para borrar volúmenes
 ```
@@ -76,6 +79,7 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | Contratos (JSON Schema) + contract tests | `tests/Contract`, `tests/Support/Contracts.php` | `test-support/`, `apps/*/test/contract.test.ts` |
 | Versionado (upcasters) | `src/Messaging/Versioning` | `packages/messaging/src/upcasters.ts` |
 | Alta disponibilidad + caos | `order-consumer` ×2, `session.timeout.ms` acotado | `scripts/chaos.sh`, `apps/ops-cli/src/audit` |
+| Seguridad (TLS, SASL, ACLs, secretos) | `KafkaConfig::saslSsl` | `kafkaSecurity()`, `infra/kafka/*.sh`, `scripts/generate-secrets.sh` |
 | Alertas + runbooks | `infra/prometheus/alerts.yml` (+ tests), [`docs/runbooks.md`](docs/runbooks.md) | ← compartidas |
 
 Diseño y decisiones: [`docs/architecture.md`](docs/architecture.md) · ADRs en [`docs/adr/`](docs/adr) ·
@@ -109,7 +113,7 @@ services/node/             monorepo pnpm
 ## Calidad
 
 ```bash
-make test         # PHPUnit (57) + Vitest (61)
+make test         # PHPUnit (59) + Vitest (61)
 make contracts    # sólo contract tests (productor/consumidor contra contracts/schemas)
 make lint         # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
 make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no necesita el stack)
@@ -122,8 +126,9 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no n
 - Las métricas de ambos kits se prueban con el SDK en memoria (mismos nombres/atributos en PHP y Node).
 - Contract tests: todo lo que cada servicio escribe en el outbox cumple `contracts/schemas`, y cada servicio
   procesa los ejemplos canónicos de lo que consume (ADR-0008).
-- `make e2e` valida los 11 escenarios contra Kafka + Postgres reales (incluye que la traza llegue a Jaeger desde los
-  3 servicios, que los 3 reporten métricas a Prometheus y que la alerta de DLQ se dispare, y que un `ProcessPayment` v1 legado siga funcionando).
+- `make e2e` valida los 12 escenarios contra Kafka + Postgres reales (incluye que la traza llegue a Jaeger desde los
+  3 servicios, que los 3 reporten métricas a Prometheus y que la alerta de DLQ se dispare, que un `ProcessPayment` v1 legado siga funcionando y que Kafka rechace clientes anónimos, contraseñas
+  incorrectas y accesos fuera de las ACLs).
 - CI (`.github/workflows/ci.yml`): Pint/PHPStan/PHPUnit, tsc/ESLint/Vitest y promtool en paralelo; después el e2e.
 
 ## Operación
@@ -136,6 +141,7 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no n
 | `make dlq-replay TOPIC=payment.commands ARGS="--key <orderId>"` | reinyecta al tópico original (`--id`, `--type`, `--all`, `--dry-run`) |
 | `make outage ON=true\|false` | simula la caída de la pasarela de pagos (sólo dev) |
 | `make inject TOPIC=… FILE=…` | publica un sobre crudo (sólo dev: probar versiones viejas/futuras) |
+| `make secrets` | genera/completa `.env` con secretos aleatorios (no sobrescribe los existentes) |
 | `make audit [SINCE=1h]` | verifica que pedidos, pagos y stock cuadren entre los 3 servicios (exit 1 si no) |
 | `make chaos` | prueba de caos completa (~2 min) |
 | `make alerts` | alertas pending/firing (también en Grafana y http://localhost:8188/alerts) |
@@ -144,13 +150,14 @@ make alerts-test  # promtool: sintaxis + tests unitarios de las 12 alertas (no n
 | `SAGA_STEP_TIMEOUT_SECONDS=30 make up` | cambiar el timeout de paso de la saga (mantenerlo > `KAFKA_SESSION_TIMEOUT_MS`) |
 
 Procesos del order-service (misma imagen, distinto comando): `order-api`, `order-relay` (`outbox:relay`),
-`order-consumer` (`messaging:consume`), `order-scheduler` (`schedule:work` → `saga:expire`, `messaging:prune`).
+`order-consumer` (`messaging:consume`, ×2), `order-saga-expirer` (`saga:expire --watch`), `order-scheduler`
+(`schedule:work` → `messaging:prune`).
 Todos manejan `SIGTERM` para apagado ordenado. Los servicios Node corren consumer + relay + HTTP en un proceso.
 
 ## Llevarlo a producción (lo que falta a propósito)
 
-- Kafka con TLS/SASL y brokers en hosts/zonas distintas; secretos fuera del compose (la `APP_KEY` del compose es
-  sólo de desarrollo).
+- Brokers en hosts/zonas distintas; SCRAM u OAuth en lugar de PLAIN; certificados de una PKI real; secretos desde un
+  gestor (Vault, Secrets Manager) en lugar de `.env`; autenticación en Grafana/Prometheus/Jaeger.
 - CDC (Debezium) en lugar de polling si el volumen lo exige.
 - Alertmanager (o Grafana Alerting) para enrutar las alertas por `severity` a guardia/Slack; retención y HA de
   Prometheus (o un backend remoto vía el collector).

@@ -1,7 +1,32 @@
 import { z } from 'zod';
+import type { KafkaSecurity } from '../transport/kafka.js';
+
+/**
+ * Kafka connection security. PLAINTEXT is only for tests/local experiments; the compose stack runs
+ * SASL_SSL, where the three other variables become mandatory.
+ */
+export const kafkaSecurityEnvSchema = z.object({
+  KAFKA_SECURITY_PROTOCOL: z.enum(['PLAINTEXT', 'SASL_SSL']).default('PLAINTEXT'),
+  KAFKA_SASL_USERNAME: z.string().min(1).optional(),
+  KAFKA_SASL_PASSWORD: z.string().min(1).optional(),
+  KAFKA_SSL_CA_FILE: z.string().min(1).optional(),
+});
+
+type KafkaSecurityEnv = z.infer<typeof kafkaSecurityEnvSchema>;
+
+/** Credentials for `createKafka`, or undefined for PLAINTEXT. Throws if SASL_SSL is incomplete. */
+export function kafkaSecurity(env: KafkaSecurityEnv): KafkaSecurity | undefined {
+  if (env.KAFKA_SECURITY_PROTOCOL === 'PLAINTEXT') return undefined;
+  const { KAFKA_SASL_USERNAME: username, KAFKA_SASL_PASSWORD: password, KAFKA_SSL_CA_FILE: caFile } = env;
+  if (!username || !password || !caFile)
+    throw new Error(
+      'KAFKA_SECURITY_PROTOCOL=SASL_SSL needs KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD and KAFKA_SSL_CA_FILE',
+    );
+  return { username, password, caFile };
+}
 
 /** Environment shared by every Node service. Services extend it with their own settings. */
-export const baseEnvSchema = z.object({
+export const baseEnvSchema = kafkaSecurityEnvSchema.extend({
   DATABASE_URL: z.string().url(),
   KAFKA_BROKERS: z
     .string()

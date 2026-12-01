@@ -78,6 +78,13 @@ final class MessagingServiceProvider extends ServiceProvider
         $this->app->singleton(KafkaConfig::class, fn () => new KafkaConfig(
             (string) config('messaging.kafka.brokers'),
             (string) config('messaging.kafka.client_id'),
+            config('messaging.kafka.security.protocol') === 'SASL_SSL'
+                ? KafkaConfig::saslSsl(
+                    (string) config('messaging.kafka.security.username'),
+                    (string) config('messaging.kafka.security.password'),
+                    (string) config('messaging.kafka.security.ca_file'),
+                )
+                : [],
         ));
         $this->app->singleton(Producer::class, fn (Application $app) => new RdKafkaProducer($app->make(KafkaConfig::class)));
 

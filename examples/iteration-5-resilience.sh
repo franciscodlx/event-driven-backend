@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 ORDERS=${ORDERS_URL:-http://localhost:8181/api}
 project=$(docker compose ps --format '{{.Project}}' | head -1)
 bold() { printf '\n\033[1m▶ %s\033[0m\n' "$*"; }
-kafka() { docker compose exec -T kafka /opt/kafka/bin/"$@" --bootstrap-server localhost:9092 2>/dev/null; }
+kafka() { docker compose exec -T kafka /opt/kafka/bin/"$@" --bootstrap-server localhost:9092 --command-config /etc/kafka/secrets/admin.properties 2>/dev/null; }
 post() { curl -fsS -X POST "$ORDERS/orders" -H 'Content-Type: application/json' \
   -H "Idempotency-Key: demo-$(date +%s%N)-$RANDOM" --data @examples/payloads/happy-path.json | jq -r '.data.id'; }
 settle() { # settle <orderId> → imprime estado final y segundos

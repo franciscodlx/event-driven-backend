@@ -46,10 +46,11 @@ esperar a que agote reintentos (va a DLQ) o arreglar la dependencia.
 **Mitigación:** según la dependencia lenta; revisar `CONSUMER_MAX_ATTEMPTS` / backoff si los reintentos dominan.
 
 ## SagaExpiryStalled
-**Qué significa:** hay sagas con el plazo vencido durante más de 1 min. `saga:expire` corre cada 5 s, así que el
-scheduler no está corriendo y esos pedidos siguen en `PENDING`.
-**Diagnóstico:** `docker compose ps order-scheduler`, `docker compose logs order-scheduler`.
-**Mitigación:** levantar el scheduler; expira las sagas pendientes en la siguiente pasada (compensaciones incluidas).
+**Qué significa:** hay sagas con el plazo vencido durante más de 1 min. `order-saga-expirer` (`saga:expire --watch`)
+revisa cada 2 s, así que el
+expirador no está corriendo y esos pedidos siguen en `PENDING`.
+**Diagnóstico:** `docker compose ps order-saga-expirer`, `docker compose logs order-saga-expirer`.
+**Mitigación:** levantar el expirador; expira las sagas pendientes en la siguiente pasada (compensaciones incluidas).
 
 ## ServiceMetricsMissing
 **Qué significa:** `job` no reporta `edb_outbox_pending`: su proceso de relay está caído o no llega al collector.
@@ -81,3 +82,14 @@ corriendo. El sistema funciona (la otra tomó sus particiones) pero sin redundan
 **Diagnóstico:** `docker compose ps order-consumer` · logs de la réplica.
 **Mitigación:** `docker compose up -d order-consumer`. Tras una caída, ejecutar `make audit` para confirmar que
 no quedaron sagas inconsistentes.
+
+## Operación · rotar secretos
+No es una alerta, pero es el procedimiento que pide ADR-0010.
+- **Contraseña de un servicio en Kafka** (JAAS estático): editar el valor en `.env` y `docker compose up -d` (recrea los
+  brokers uno a uno con la nueva lista de usuarios y el servicio con su nueva contraseña). Con 3 brokers y min ISR 2
+  no hay pérdida de escritura si se reinician de a uno.
+- **Contraseñas de Postgres**: se fijan al inicializar el volumen. En local, `make reset`; en un entorno con datos,
+  `ALTER USER … PASSWORD …` y luego actualizar `.env` y reiniciar el servicio.
+- **CA / certificado de brokers**: borrar el volumen `kafka-secrets` (y `kafka-ca`) y `docker compose up -d`; todos los
+  clientes reciben la nueva CA al recrearse.
+- Tras cualquier rotación: `make e2e` (el escenario 12 verifica que las credenciales viejas o ajenas no entran).

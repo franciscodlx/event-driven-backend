@@ -2,7 +2,7 @@
 # Iteración 3 · Métricas y alertas (OpenTelemetry → Collector → Prometheus → Grafana).
 # Uso: ./examples/iteration-3-metrics.sh [pedidos]   (con el stack levantado: make up; ~3 min)
 #   A. genera tráfico mixto y lee las métricas clave con PromQL
-#   B. provoca una alerta real: scheduler parado → sagas vencidas → SagaExpiryStalled → se recupera
+#   B. provoca una alerta real: expirador de sagas parado → sagas vencidas → SagaExpiryStalled → se recupera
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -24,7 +24,7 @@ promql() {
 alert_state() { # alert_state <alertname> → firing | pending | inactive
   curl -fsS "$PROMETHEUS/api/v1/alerts" | jq -r --arg a "$1" '[.data.alerts[] | select(.labels.alertname == $a) | .state] | first // "inactive"'
 }
-trap 'docker compose start order-scheduler >/dev/null 2>&1 || true' EXIT
+trap 'docker compose start order-saga-expirer >/dev/null 2>&1 || true' EXIT
 
 bold "A. $N pedidos de tráfico mixto (feliz, reintentos, rechazo, compensación)"
 payloads=(happy-path happy-path flaky-gateway stock-out payment-declined)
@@ -45,8 +45,8 @@ promql 'sum by (status) (edb_orders)'
 echo "  Lag por consumer group (kafka-exporter):"
 promql 'sum by (consumergroup) (kafka_consumergroup_lag)'
 
-bold "B. Alerta real: el scheduler se cae y las sagas vencidas no expiran"
-docker compose stop order-scheduler >/dev/null 2>&1 && echo "  order-scheduler DETENIDO"
+bold "B. Alerta real: el expirador de sagas se cae y las sagas vencidas no expiran"
+docker compose stop order-saga-expirer >/dev/null 2>&1 && echo "  order-saga-expirer DETENIDO"
 id=$(post gateway-down)
 echo "  pedido $id: la pasarela no responde → el mensaje va a la DLQ y nadie expira la saga"
 for _ in $(seq 1 24); do
@@ -57,10 +57,10 @@ for _ in $(seq 1 24); do
   sleep 5
 done
 echo
-echo "  pedido sigue en $(status "$id") (sin el scheduler nadie lo cancela)"
+echo "  pedido sigue en $(status "$id") (sin el expirador nadie lo cancela)"
 make --no-print-directory alerts
 
-docker compose start order-scheduler >/dev/null 2>&1 && echo "  order-scheduler LEVANTADO"
+docker compose start order-saga-expirer >/dev/null 2>&1 && echo "  order-saga-expirer LEVANTADO"
 for _ in $(seq 1 30); do [[ $(status "$id") == CANCELLED ]] && break; sleep 1; done
 echo "  pedido $id → $(status "$id") (timeout + compensación)"
 for _ in $(seq 1 12); do [[ $(alert_state SagaExpiryStalled) == inactive ]] && break; sleep 5; done

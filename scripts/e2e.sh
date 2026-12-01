@@ -2,7 +2,8 @@
 # End-to-end scenarios against the running stack (make up). Each one exercises a pattern:
 #   saga happy path · rejection · compensation · retries · DLQ + timeout · HTTP idempotency ·
 #   duplicate delivery (outbox re-publish → inbox dedupe) · distributed tracing · DLQ replay ·
-#   metrics + alerting · contract versions (upcasting v1, parking unknown versions)
+#   metrics + alerting · contract versions (upcasting v1, parking unknown versions) ·
+#   Kafka security (TLS + SASL + least-privilege ACLs)
 set -euo pipefail
 
 ORDERS=${ORDERS_URL:-http://localhost:8181/api}
@@ -73,7 +74,7 @@ step "5. Gateway down: retries exhausted → DLQ → saga timeout → compensati
 down=$(place_order "$(new_key)" cust-gateway-down SKU-004 1 5000)
 wait_for "$down" CANCELLED
 curl -fsS "$ORDERS/orders/$down" | jq -c '.data | {statusReason, history: [.saga.history[] | .event]}'
-dlq=$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --topic payment.commands.dlq | awk -F: '{s+=$3} END {print s}')
+dlq=$(docker compose exec -T kafka /opt/kafka/bin/kafka-get-offsets.sh --bootstrap-server localhost:9092 --command-config /etc/kafka/secrets/admin.properties --topic payment.commands.dlq | awk -F: '{s+=$3} END {print s}')
 ((dlq > 0)) && green "✓ payment.commands.dlq holds $dlq message(s)" || fail "DLQ is empty"
 
 step "6. HTTP idempotency: same key → same order; same key + other body → 422"
@@ -204,6 +205,36 @@ while ((SECONDS < deadline)); do
 done
 [[ $parked == *"newer than the latest supported v2"* ]] &&
   green "✓ ProcessPayment v99 parked in payment.commands.dlq: $parked" || fail "v99 not parked (${parked:-nothing})"
+
+step "12. Kafka security: no plaintext, no wrong passwords, each service only touches its own topics"
+# shellcheck disable=SC1091
+KAFKA_PAYMENT_SERVICE_PASSWORD=$(grep '^KAFKA_PAYMENT_SERVICE_PASSWORD=' .env | cut -d= -f2-)
+kbin() { docker compose exec -T kafka bash -c "$1" 2>&1 || true; }
+# client_props <user> <password> → path of a SASL_SSL client config inside the broker container
+client_props() {
+  kbin "cat > /tmp/e2e-$1.properties <<P
+security.protocol=SASL_SSL
+sasl.mechanism=PLAIN
+sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required username=\"$1\" password=\"$2\";
+ssl.truststore.location=/etc/kafka/secrets/truststore.p12
+ssl.truststore.type=PKCS12
+ssl.truststore.password=\$(grep ssl.truststore.password /etc/kafka/secrets/admin.properties | cut -d= -f2)
+P" >/dev/null
+  echo "/tmp/e2e-$1.properties"
+}
+out=$(kbin "timeout 20 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1 && echo CONNECTED")
+[[ $out != *CONNECTED* ]] && green "✓ plaintext / anonymous clients are refused" || fail "a client without TLS+SASL connected"
+props=$(client_props payment-service wrong-password)
+out=$(kbin "timeout 30 /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 --command-config $props")
+[[ $out == *"Authentication failed"* ]] && green "✓ wrong password rejected (SASL authentication failed)" || fail "wrong password not rejected: ${out:0:200}"
+props=$(client_props payment-service "$KAFKA_PAYMENT_SERVICE_PASSWORD")
+out=$(kbin "echo forged | timeout 40 /opt/kafka/bin/kafka-console-producer.sh --bootstrap-server localhost:9092 --producer.config $props --topic order.events --request-timeout-ms 10000")
+[[ $out == *"Not authorized"* || $out == *TOPIC_AUTHORIZATION_FAILED* ]] &&
+  green "✓ payment-service cannot publish to order.events (ACL)" || fail "payment-service wrote to order.events: ${out:0:200}"
+out=$(kbin "timeout 40 /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 --consumer.config $props --topic inventory.commands --group payment-service --timeout-ms 10000 --max-messages 1")
+[[ $out == *"Not authorized"* || $out == *TOPIC_AUTHORIZATION_FAILED* ]] &&
+  green "✓ payment-service cannot read inventory.commands (ACL)" || fail "payment-service read inventory.commands: ${out:0:200}"
+kbin "rm -f /tmp/e2e-*.properties" >/dev/null
 
 printf '\n'
 green "All scenarios passed."
