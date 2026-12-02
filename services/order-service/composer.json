@@ -15,6 +15,7 @@
         "php": "^8.4",
         "ext-rdkafka": "^6.0",
         "laravel/framework": "^13.17",
+        "laravel/octane": "^2.26",
         "laravel/tinker": "^3.0",
         "open-telemetry/api": "^1.13",
         "open-telemetry/exporter-otlp": "^1.6",

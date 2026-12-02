@@ -111,3 +111,13 @@ pedidos sanos (y sus compensaciones añaden más carga: ver `docs/capacity.md`).
 procesamiento y reintentos · `OutboxRelayStalled`.
 **Mitigación:** escalar el consumidor atrasado (hasta el número de particiones), resolver la dependencia lenta, o
 reducir la entrada (rate limit en el API) mientras se drena. Después, `make audit` para confirmar consistencia.
+
+## OrderAdmissionShedding
+**Qué significa:** durante 5 min el API rechazó con `429` más del 1 % de los pedidos porque había más de
+`ADMISSION_MAX_IN_FLIGHT` en curso (ADR-0012). Los pedidos aceptados siguen cumpliendo el SLO; los rechazados no
+crearon nada y el cliente puede reintentar con la misma `Idempotency-Key`.
+**Diagnóstico:** ¿pico legítimo de tráfico o el backend se volvió lento? Panel de lag por consumer group, relay y
+latencia de procesamiento; `SagaLatencyErrorBudgetBurn` suele acompañarla si es el backend.
+**Mitigación:** si es tráfico, escalar (réplicas de consumidores hasta el número de particiones, workers del API)
+y, una vez medida la nueva capacidad con `make load`, subir `ADMISSION_MAX_IN_FLIGHT`. Si es el backend, resolver
+la dependencia lenta: subir el límite sólo convertiría rechazos rápidos en cancelaciones por timeout.

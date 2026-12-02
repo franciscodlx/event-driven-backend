@@ -15,6 +15,7 @@ Con el stack levantado (`make up`). Cada iteración deja sus ejemplos aquí.
 | `iteration-5-resilience.sh` | **Iteración 5** — Kafka de 3 nodos y 2 consumers; caída de un broker y de un consumer en vivo; auditoría de consistencia |
 | `iteration-6-security.sh` | **Iteración 6** — secretos en `.env`; certificado TLS del broker; rechazo de clientes anónimos, contraseñas falsas y accesos fuera de ACL |
 | `iteration-7-slos.sh` | **Iteración 7** — estado de los SLOs; carga con SLIs y auditoría; reinicio del collector sin impacto; notificación de Alertmanager |
+| `iteration-8-admission.sh` | **Iteración 8** — API en modo worker; control de admisión: 429 + Retry-After con límite bajo y reintento con la misma clave |
 | `promql.md` | **Iteración 3** — catálogo de consultas PromQL (throughput, p95, DLQ, outbox, lag, negocio) |
 
 Con `curl`:

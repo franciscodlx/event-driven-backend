@@ -1,4 +1,4 @@
-# Capacidad medida (iteración 7)
+# Capacidad medida (iteraciones 7 y 8)
 
 `make load RATE=<pedidos/s> DURATION=2m`: k6 con tasa de llegada constante contra `POST /api/orders`, mezcla 80 %
 pedidos sanos / 10 % pago rechazado / 10 % sin stock. Después de la carga el script espera a que todas las sagas
@@ -10,7 +10,19 @@ TLS + SASL, Postgres único para los 3 servicios, 3 `order-consumer`, collector,
 contenedores de otros proyectos. Los números describen **este** equipo: sirven para comparar cambios, no como
 promesa de producción.
 
-## Resultado con la configuración final
+## Iteración 8: API en modo worker + control de admisión (ADR-0012)
+
+| Pedidos/s | API p95 | Aceptados | Saga p50 / p99 | Lag máx. | Aceptados < 10 s | Resultado |
+|---|---|---|---|---|---|---|
+| 400 | 10,9 ms | 400/s | 0,70 s / 1,94 s | 509 | 99,99 % | ✓ **capacidad sostenida** (antes ✗) |
+| 600 con admisión | 14,0 ms | ~520/s (13 % → 429) | 2,6 s / 8,8 s | 1 539 | 100 % | ✓ degrada con elegancia |
+| 600 sin admisión | 18,8 ms | 600/s | 9,7 s / 53 s | 12 569 | 51,6 % | ✗ ~3 000 cancelados por timeout |
+
+Con el API en modo worker, el límite deja de ser la CPU del API; a 600/s el que se atrasa primero es el inventario
+(fila caliente `SKU-001`). El control de admisión mantiene los pedidos en vuelo en ~1 500 y todos los aceptados
+dentro del SLO. Sin él, la misma carga vuelve a la falla metaestable.
+
+## Iteración 7: resultado con modo clásico (referencia)
 
 | Pedidos/s | API p95 / p99 | Saga p50 / p99 | Lag máx. | Sagas < 10 s | Resultado |
 |---|---|---|---|---|---|
@@ -43,11 +55,10 @@ también vencen se reenvían. La carga de trabajo crece justo cuando el sistema 
 2 min a 400/s hubo sagas resolviéndose durante varios minutos. La consistencia se conserva (stock liberado, cobros
 reembolsados, `make audit` sin violaciones), pero el SLO de latencia se pierde por completo.
 
-Mitigaciones, en orden de impacto esperado (pendientes):
-1. **Control de admisión**: el API responde 429 (con `Retry-After`) cuando el lag o el backlog del outbox superan un
-   umbral. Mejor rechazar rápido que aceptar pedidos que se van a cancelar.
-2. **FrankenPHP en modo worker** (Laravel Octane): sin arranque por petición, el API deja de ser el primer límite.
-3. **Más particiones** y repartir el stock caliente; timeout de saga adaptado a la latencia observada.
+Mitigaciones:
+1. ✓ **Control de admisión** por pedidos en vuelo (iteración 8, ADR-0012).
+2. ✓ **FrankenPHP en modo worker** con Laravel Octane (iteración 8).
+3. Pendiente: **más particiones** y repartir el stock caliente; timeout de saga adaptado a la latencia observada.
 
 ## Cómo repetir
 ```bash

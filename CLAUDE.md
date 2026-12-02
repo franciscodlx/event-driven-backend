@@ -8,7 +8,7 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - PHP: `cd services/order-service && php artisan test` · `vendor/bin/phpstan analyse` (nivel 8) · `vendor/bin/pint`
 - Node: `cd services/node && pnpm test` · `pnpm typecheck` (compila `packages/*` primero) · `pnpm lint`
 - DLQ: `make dlq-list TOPIC=…` · `make dlq-replay TOPIC=… ARGS="--key <orderId>"` · `make outage ON=true|false`
-- Carga y SLOs: `make load RATE=… DURATION=…` · `make notifications` · `make notify-test` (ver `docs/capacity.md`)
+- Carga y SLOs: `make load RATE=… DURATION=…` (400/s sostenido; 600/s activa la admisión) · `make notifications` · `make notify-test` (ver `docs/capacity.md`)
 - Resiliencia: `make chaos` (carga + caídas) · `make audit [SINCE=1h]` (invariantes entre servicios)
 - Contratos: `make contracts` · `make inject TOPIC=… FILE=…` (sólo dev)
 - Observabilidad: `make alerts-test` (promtool) · `make alerts` · Grafana :8187 · Prometheus :8188
@@ -41,6 +41,8 @@ y **payment-service** (Node/TS, monorepo pnpm) sobre Kafka + Postgres. Docs en e
 - Kafka: 3 nodos, tópicos RF=3 / min ISR 2 (`infra/kafka/create-topics.sh`); `KAFKA_BROKERS` lista los 3.
   `KAFKA_SESSION_TIMEOUT_MS` (10 s) debe quedar por debajo de `SAGA_STEP_TIMEOUT_SECONDS` (ADR-0009).
   Tras tocar mensajería, saga o compensaciones: `make chaos` debe pasar con 0 violaciones de `ops-cli audit`.
+- API en modo worker (Octane, ADR-0012): nada de estado de petición en singletons; lo cacheado por worker debe
+  tolerar estar desactualizado. `POST /api/orders` pasa por `AdmissionControl` (429 por pedidos en vuelo).
 - SLOs (ADR-0011): `edb.saga.duration` y las métricas HTTP de Caddy son contrato de `infra/prometheus/slos.yml`
   (su bucket de 10 s es `le="10.0"` en Prometheus 3). La telemetría nunca debe poder bloquear el API: mantener
   `OTEL_EXPORTER_OTLP_TIMEOUT` corto en `order-api`. Tras cambios de rendimiento, medir con `make load`.

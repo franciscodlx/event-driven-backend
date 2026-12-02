@@ -17,6 +17,11 @@ const PAYLOADS = [
 ];
 
 const accepted = new Counter('orders_accepted');
+const shed = new Counter('orders_shed');
+
+// 429 is the system protecting itself (admission control, ADR-0012), not a failure: it creates nothing and
+// the client retries later with the same Idempotency-Key.
+http.setResponseCallback(http.expectedStatuses(202, 429));
 
 export const options = {
   scenarios: {
@@ -45,7 +50,9 @@ export default function () {
     headers: { 'Content-Type': 'application/json', 'Idempotency-Key': `load-${__VU}-${__ITER}-${Date.now()}` },
     tags: { name: 'POST /orders' },
   });
-  if (check(res, { 'order accepted (202)': (r) => r.status === 202 })) accepted.add(1);
+  check(res, { 'accepted (202) or shed (429)': (r) => r.status === 202 || r.status === 429 });
+  if (res.status === 202) accepted.add(1);
+  if (res.status === 429) shed.add(1);
 }
 
 export function handleSummary(data) {
@@ -59,6 +66,7 @@ function textSummary(data) {
   const lines = [
     `  requests: ${m.http_reqs.values.count} (${m.http_reqs.values.rate.toFixed(1)}/s), failed: ${(m.http_req_failed.values.rate * 100).toFixed(3)} %`,
     `  latency: p50 ${fmt(d['p(50)'])} · p95 ${fmt(d['p(95)'])} · p99 ${fmt(d['p(99)'])} · max ${fmt(d.max)}`,
+    `  accepted: ${m.orders_accepted ? m.orders_accepted.values.count : 0} · shed with 429: ${m.orders_shed ? m.orders_shed.values.count : 0}`,
     `  dropped iterations: ${m.dropped_iterations ? m.dropped_iterations.values.count : 0}`,
     `  thresholds: ${Object.entries(data.metrics).flatMap(([name, metric]) => Object.entries(metric.thresholds || {}).map(([t, r]) => `${r.ok ? '✓' : '✗'} ${name} ${t}`)).join(' · ')}`,
   ];

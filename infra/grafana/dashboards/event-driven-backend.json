@@ -324,7 +324,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 6
+        "y": 14
       },
       "panels": []
     },
@@ -341,7 +341,7 @@
         "h": 4,
         "w": 4,
         "x": 0,
-        "y": 7
+        "y": 15
       },
       "targets": [
         {
@@ -402,7 +402,7 @@
         "h": 4,
         "w": 4,
         "x": 4,
-        "y": 7
+        "y": 15
       },
       "targets": [
         {
@@ -463,7 +463,7 @@
         "h": 4,
         "w": 4,
         "x": 8,
-        "y": 7
+        "y": 15
       },
       "targets": [
         {
@@ -524,7 +524,7 @@
         "h": 4,
         "w": 4,
         "x": 12,
-        "y": 7
+        "y": 15
       },
       "targets": [
         {
@@ -585,7 +585,7 @@
         "h": 4,
         "w": 4,
         "x": 16,
-        "y": 7
+        "y": 15
       },
       "targets": [
         {
@@ -642,7 +642,7 @@
         "h": 4,
         "w": 4,
         "x": 20,
-        "y": 7
+        "y": 15
       },
       "targets": [
         {
@@ -699,7 +699,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 11
+        "y": 19
       },
       "panels": []
     },
@@ -716,7 +716,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 12
+        "y": 20
       },
       "targets": [
         {
@@ -770,7 +770,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 12
+        "y": 20
       },
       "targets": [
         {
@@ -833,7 +833,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 20
+        "y": 28
       },
       "targets": [
         {
@@ -887,7 +887,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 20
+        "y": 28
       },
       "targets": [
         {
@@ -937,7 +937,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 28
+        "y": 36
       },
       "panels": []
     },
@@ -954,7 +954,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 29
+        "y": 37
       },
       "targets": [
         {
@@ -1008,7 +1008,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 37
       },
       "targets": [
         {
@@ -1058,7 +1058,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 37
+        "y": 45
       },
       "panels": []
     },
@@ -1075,7 +1075,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 38
+        "y": 46
       },
       "targets": [
         {
@@ -1129,7 +1129,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 38
+        "y": 46
       },
       "targets": [
         {
@@ -1188,7 +1188,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 46
+        "y": 54
       },
       "panels": []
     },
@@ -1205,7 +1205,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 47
+        "y": 55
       },
       "targets": [
         {
@@ -1259,7 +1259,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 47
+        "y": 55
       },
       "targets": [
         {
@@ -1318,7 +1318,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 55
+        "y": 63
       },
       "panels": []
     },
@@ -1335,7 +1335,7 @@
         "h": 4,
         "w": 6,
         "x": 0,
-        "y": 56
+        "y": 64
       },
       "targets": [
         {
@@ -1399,7 +1399,7 @@
         "h": 4,
         "w": 6,
         "x": 6,
-        "y": 56
+        "y": 64
       },
       "targets": [
         {
@@ -1459,7 +1459,7 @@
         "h": 4,
         "w": 6,
         "x": 12,
-        "y": 56
+        "y": 64
       },
       "targets": [
         {
@@ -1523,7 +1523,7 @@
         "h": 4,
         "w": 6,
         "x": 18,
-        "y": 56
+        "y": 64
       },
       "targets": [
         {
@@ -1572,6 +1572,124 @@
         "colorMode": "background",
         "graphMode": "none",
         "textMode": "value"
+      }
+    },
+    {
+      "id": 32,
+      "type": "timeseries",
+      "title": "Pedidos: aceptados vs rechazados por admisión (/s)",
+      "description": "Control de admisión (ADR-0012): rechazar rápido en lugar de aceptar pedidos que vencerán",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(caddy_http_request_duration_seconds_count{job=\"order-api\",method=\"POST\",code=\"202\"}[1m]))",
+          "legendFormat": "aceptados (202)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(caddy_http_request_duration_seconds_count{job=\"order-api\",method=\"POST\",code=\"429\"}[1m]))",
+          "legendFormat": "rechazados (429)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 33,
+      "type": "timeseries",
+      "title": "Pedidos en vuelo vs límite de admisión",
+      "description": "Ley de Little: en vuelo = throughput × tiempo de resolución",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 6
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(edb_saga_active)",
+          "legendFormat": "en vuelo",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "vector(1500)",
+          "legendFormat": "límite (ADMISSION_MAX_IN_FLIGHT)",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
       }
     }
   ],

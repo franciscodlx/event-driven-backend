@@ -175,3 +175,20 @@ tests:
               summary: "order-service tiene 1 miembro(s) de 2"
               description: "Una réplica del consumer no está en el grupo: sigue funcionando, pero sin redundancia."
               runbook: docs/runbooks.md#consumergroupshrunk
+
+  - name: sustained load shedding
+    interval: 1m
+    input_series:
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="202"}'
+        values: '0+300x15'
+      - series: 'caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="429"}'
+        values: '0+30x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: OrderAdmissionShedding
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: "El API rechaza 9.091% de los pedidos por exceso de trabajo en curso"
+              description: "El control de admisión protege el SLO, pero rechazar de forma sostenida significa que falta capacidad."
+              runbook: docs/runbooks.md#orderadmissionshedding

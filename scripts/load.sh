@@ -46,12 +46,14 @@ p99=$(q "histogram_quantile(0.99, sum by (le) (increase(edb_saga_duration_second
 within=$(q "sum(increase(edb_saga_duration_seconds_bucket{le=\"10.0\"}[$window])) / sum(increase(edb_saga_duration_seconds_count[$window]))")
 api_ok=$(q "1 - (sum(increase(caddy_http_request_duration_seconds_count{job=\"order-api\",method=\"POST\",code=~\"5..\"}[$window])) or vector(0)) / sum(increase(caddy_http_request_duration_seconds_count{job=\"order-api\",method=\"POST\"}[$window]))")
 lag=$(q "max_over_time(sum(kafka_consumergroup_lag)[$window:10s])")
+shed=$(q "sum(increase(caddy_http_request_duration_seconds_count{job=\"order-api\",method=\"POST\",code=\"429\"}[$window])) or vector(0)")
 
 printf '\n\033[1m▶ SLIs del run (%s)\033[0m\n' "$window"
 echo "  saga (pedido → estado final): p50 $(secs "$p50") · p95 $(secs "$p95") · p99 $(secs "$p99")"
 echo "  SLO latencia (99 % < 10 s):   $(pct "$within") dentro"
 echo "  SLO disponibilidad (99,9 %):  $(pct "$api_ok") de POST sin 5xx"
 echo "  lag máximo de consumo:        ${lag} mensajes"
+echo "  rechazados por admisión (429): $(awk -v v="$shed" 'BEGIN { printf "%d", v }')"
 echo "  todas las sagas terminaron en ${settled} s desde el inicio de la carga"
 cp "$results/k6-summary.json" "load/last-summary.json" 2>/dev/null || true
 rm -rf "$results"

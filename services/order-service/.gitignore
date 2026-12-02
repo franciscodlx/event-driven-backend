@@ -10,3 +10,7 @@ database/*.sqlite
 .DS_Store
 /.idea
 /.vscode
+
+**/caddy
+frankenphp
+frankenphp-worker.php

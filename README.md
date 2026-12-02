@@ -5,7 +5,7 @@ en **Laravel** y **Node.js** sobre **Kafka**.
 
 | Servicio | Stack | Rol |
 |---|---|---|
-| `order-service` | Laravel 13 · PHP 8.4 · FrankenPHP · php-rdkafka | API de pedidos + **orquestador de la saga** |
+| `order-service` | Laravel 13 · PHP 8.4 · FrankenPHP (Octane, modo worker) · php-rdkafka | API de pedidos + **orquestador de la saga** |
 | `inventory-service` | Node 22 · TypeScript · KafkaJS · Fastify | Reserva / liberación de stock |
 | `payment-service` | Node 22 · TypeScript · KafkaJS · Fastify | Cobro / reembolso (gateway simulado) |
 | `ops-cli` | Node 22 · TypeScript | Inspección y *replay* de DLQ, auditoría de consistencia entre servicios |
@@ -21,7 +21,7 @@ Los secretos (contraseñas de Postgres y de Kafka, `APP_KEY`) **no están en el 
 make up        # genera secretos en .env si faltan, construye y levanta todo (≈2 min la primera vez)
 make e2e       # 12 escenarios end-to-end contra el stack real
 make chaos     # carga + caídas (pago, broker, consumer, Postgres, relay) + auditoría de consistencia
-make load      # k6 a ritmo constante + SLIs + auditoría (RATE=300 DURATION=2m: capacidad medida, docs/capacity.md)
+make load      # k6 a ritmo constante + SLIs + auditoría (RATE=400 sostenido; RATE=600 muestra la admisión)
 make down      # o `make reset` para borrar volúmenes
 ```
 
@@ -61,6 +61,7 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | `cust-flaky` | `CONFIRMED` tras 2 fallos | reintentos con backoff |
 | `cust-gateway-down` | `CANCELLED` (~15 s) | DLQ → timeout de saga → compensación |
 | misma `Idempotency-Key` | mismo pedido / 422 si cambia el body | idempotencia HTTP |
+| más de 1 500 pedidos en vuelo | `429` + `Retry-After`, nada creado | control de admisión |
 | `make outage ON=true`, pedido, `make outage ON=false`, `make dlq-replay …` | `CANCELLED` + pago reembolsado | replay de DLQ + respuesta tardía compensada |
 | cualquier mensaje a DLQ | alerta `DeadLetterQueueReceivingMessages` | métricas + alertas |
 
@@ -84,6 +85,7 @@ tres servicios (HTTP → outbox → Kafka → inventario → saga → pagos → 
 | Seguridad (TLS, SASL, ACLs, secretos) | `KafkaConfig::saslSsl` | `kafkaSecurity()`, `infra/kafka/*.sh`, `scripts/generate-secrets.sh` |
 | SLOs + burn rate + Alertmanager | `MetricsSagaOutcomes` (`edb.saga.duration`), métricas HTTP de Caddy | `infra/prometheus/slos.yml`, `infra/alertmanager/` |
 | Prueba de carga | — | `load/orders.js` (k6), `scripts/load.sh` |
+| Control de admisión (429 + Retry-After) | `Application/Admission`, `AdmissionControl` middleware | — |
 | Alertas + runbooks | `infra/prometheus/alerts.yml` (+ tests), [`docs/runbooks.md`](docs/runbooks.md) | ← compartidas |
 
 Diseño y decisiones: [`docs/architecture.md`](docs/architecture.md) · ADRs en [`docs/adr/`](docs/adr) ·
@@ -117,7 +119,7 @@ services/node/             monorepo pnpm
 ## Calidad
 
 ```bash
-make test         # PHPUnit (61) + Vitest (61)
+make test         # PHPUnit (67) + Vitest (61)
 make contracts    # sólo contract tests (productor/consumidor contra contracts/schemas)
 make lint         # Pint + PHPStan nivel 8 + ESLint strict + tsc strict
 make alerts-test  # promtool (12 alertas + SLOs) y amtool (Alertmanager); no necesita el stack
@@ -154,6 +156,7 @@ make alerts-test  # promtool (12 alertas + SLOs) y amtool (Alertmanager); no nec
 | `make alerts` | alertas pending/firing (también en Grafana y http://localhost:8188/alerts) |
 | `OTEL_SDK_DISABLED=true make up` | apagar trazas y métricas |
 | `make outbox` | estado del outbox de cada servicio |
+| `ADMISSION_MAX_IN_FLIGHT=… make up` | límite de pedidos en vuelo antes de responder 429 (por defecto 1 500) |
 | `SAGA_STEP_TIMEOUT_SECONDS=30 make up` | cambiar el timeout de paso de la saga (mantenerlo > `KAFKA_SESSION_TIMEOUT_MS`) |
 
 Procesos del order-service (misma imagen, distinto comando): `order-api`, `order-relay` (`outbox:relay`),
@@ -168,6 +171,6 @@ Todos manejan `SIGTERM` para apagado ordenado. Los servicios Node corren consume
 - CDC (Debezium) en lugar de polling si el volumen lo exige.
 - Receptores reales en Alertmanager (PagerDuty/Opsgenie para `pager`, Slack/Jira para `ticket`); retención y HA
   de Prometheus (o un backend remoto vía el collector); muestreo de trazas (`TRACE_SAMPLING_PERCENT`).
-- Control de admisión en el API y FrankenPHP en modo worker antes de pasar de ~300 pedidos/s (`docs/capacity.md`).
+- Calibrar `ADMISSION_MAX_IN_FLIGHT` con `make load` en el hardware real y tras cada escalado (`docs/capacity.md`).
 - Deshabilitar `SIMULATOR_CONTROLS` (y el gateway simulado) fuera de desarrollo.
 - Registry de esquemas (o generar zod/validadores PHP desde `contracts/schemas`) si el número de consumidores crece.

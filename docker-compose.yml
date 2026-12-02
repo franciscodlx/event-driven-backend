@@ -299,6 +299,11 @@ services:
       # with the collector down, 10 s timeouts × retries exhaust the thread pool and the API queues.
       # Telemetry must never cost the SLO: bound it (ADR-0011, measured in docs/capacity.md).
       OTEL_EXPORTER_OTLP_TIMEOUT: "500"
+      # Octane workers live across requests: export batched spans at least every second.
+      OTEL_BSP_SCHEDULE_DELAY: "1000"
+      # Load shedding by work in progress (ADR-0012); recalibrate with `make load` after scaling.
+      ADMISSION_MAX_IN_FLIGHT: ${ADMISSION_MAX_IN_FLIGHT:-1500}
+      ADMISSION_DRAIN_PER_SECOND: ${ADMISSION_DRAIN_PER_SECOND:-300}
     ports: ["127.0.0.1:8181:8080"]
 
   order-relay:

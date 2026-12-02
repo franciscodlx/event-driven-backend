@@ -7,7 +7,7 @@
                                │
 ┌──────────────────────────────▼─────────────────────────────────┐
 │ order-service · Laravel 13 / PHP 8.4                            │
-│  order-api (FrankenPHP)   order-consumer    order-relay         │
+│  order-api (Octane)  order-consumer ×3  order-relay             │
 │  order-saga-expirer (saga:expire --watch)  order-scheduler      │
 │  Postgres "orders": orders · order_sagas · idempotency_keys     │
 │                    outbox_messages · inbox_messages             │
@@ -67,6 +67,7 @@ Cliente        order-service                Kafka              inventory        
 | Sin pérdida ante mensajes venenosos | DLQ con bytes originales; si la DLQ falla, crash sin commit |
 | Consistencia eventual acotada | Timeouts de saga + compensaciones reintentadas |
 | Mensajes auténticos y aislados por servicio | TLS + SASL por servicio + ACLs de mínimo privilegio en Kafka ([ADR-0010](adr/0010-security-tls-sasl-acls-and-secrets.md)) |
+| Degradación elegante bajo sobrecarga | API en modo worker + control de admisión por pedidos en vuelo (429) ([ADR-0012](adr/0012-worker-mode-and-admission-control.md)) |
 | Servicio medido contra objetivos | SLOs de disponibilidad y de latencia de saga con alertas por burn rate y capacidad medida con k6 ([ADR-0011](adr/0011-slos-alerting-and-capacity.md), [capacity.md](capacity.md)) |
 | Tolerancia a fallos | 3 brokers (RF=3), 2 réplicas del consumer, failover de 10 s < timeout de saga; verificado con `make chaos` + `make audit` ([ADR-0009](adr/0009-high-availability-and-chaos-testing.md)) |
 | Contratos compatibles entre servicios | JSON Schema por versión + contract tests de productor/consumidor; upcasters para versiones viejas ([ADR-0008](adr/0008-contract-testing-and-versioning.md)) |

@@ -91,6 +91,19 @@ groups:
           description: "Incluye reintentos en sitio: suele indicar una dependencia lenta o intermitente."
           runbook: docs/runbooks.md#messageprocessingslow
 
+  - name: edb-admission
+    rules:
+      - alert: OrderAdmissionShedding
+        expr: |
+          sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST", code="429"}[5m]))
+            / sum(rate(caddy_http_request_duration_seconds_count{job="order-api", method="POST"}[5m])) > 0.01
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "El API rechaza {{ $value | humanizePercentage }} de los pedidos por exceso de trabajo en curso"
+          description: "El control de admisión protege el SLO, pero rechazar de forma sostenida significa que falta capacidad."
+          runbook: docs/runbooks.md#orderadmissionshedding
+
   - name: edb-saga
     rules:
       - alert: SagaExpiryStalled

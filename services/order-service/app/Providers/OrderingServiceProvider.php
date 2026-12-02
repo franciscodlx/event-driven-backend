@@ -11,6 +11,8 @@ use Messaging\Support\Clock;
 use Messaging\Support\IdGenerator;
 use Messaging\Support\TransactionManager;
 use OpenTelemetry\API\Globals;
+use Ordering\Application\Admission\AdmissionPolicy;
+use Ordering\Application\Admission\InFlightOrders;
 use Ordering\Application\Monitoring\OrderingStats;
 use Ordering\Application\PlaceOrder\IdempotencyKeys;
 use Ordering\Application\PlaceOrder\PlaceOrderHandler;
@@ -20,7 +22,9 @@ use Ordering\Application\Saga\SagaReplyHandler;
 use Ordering\Application\SagaOutbox;
 use Ordering\Domain\OrderRepository;
 use Ordering\Domain\Saga\OrderSagaRepository;
+use Ordering\Infrastructure\Persistence\CachedInFlightOrders;
 use Ordering\Infrastructure\Persistence\DatabaseIdempotencyKeys;
+use Ordering\Infrastructure\Persistence\DatabaseInFlightOrders;
 use Ordering\Infrastructure\Persistence\DatabaseOrderingStats;
 use Ordering\Infrastructure\Persistence\DatabaseOrderQueries;
 use Ordering\Infrastructure\Persistence\DatabaseOrderRepository;
@@ -52,6 +56,15 @@ final class OrderingServiceProvider extends ServiceProvider
             $app->make(IdGenerator::class),
             $app->make(Clock::class),
             (int) config('ordering.saga.step_timeout_seconds'),
+        ));
+
+        $this->app->singleton(AdmissionPolicy::class, fn () => new AdmissionPolicy(
+            (int) config('ordering.admission.max_in_flight'),
+            (int) config('ordering.admission.drain_per_second'),
+        ));
+        $this->app->singleton(InFlightOrders::class, fn (Application $app) => new CachedInFlightOrders(
+            new DatabaseInFlightOrders($app->make('db')->connection()),
+            (int) config('ordering.admission.cache_ms'),
         ));
 
         $this->app->singleton(SagaOutcomes::class, fn (Application $app) => new MetricsSagaOutcomes(
